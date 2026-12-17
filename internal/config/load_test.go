@@ -495,3 +495,8 @@ func TestProbeConfiguration(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRefusesTheLocalZone(t *testing.T) {
+	_, err := loadWithExtras(t, map[string]string{"RAEDAR_TZ": "Local"})
+	assertErrorContains(t, err, "RAEDAR_TZ: must be an IANA time zone")
+}
