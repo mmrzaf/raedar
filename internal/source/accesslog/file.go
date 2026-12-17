@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"os"
@@ -17,12 +18,39 @@ import (
 // errNoLine reports that the file has no complete line available.
 var errNoLine = errors.New("no complete line")
 
+// headSize is how many bytes from the start of a file a position checks
+// besides the inode. A deleted file's inode can go at once to the file that
+// replaces it, as when logrotate compresses the rotated file; the first line,
+// which carries its time, tells the two apart.
+const headSize = 256
+
 // filePosition is the reader position in file mode.
 type filePosition struct {
 	Inode  uint64 `json:"inode"`
 	Offset int64  `json:"offset"`
+	// Head is the CRC-32 of the file's first HeadLength bytes: headSize, or
+	// Offset when that is smaller. Positions saved by 1.0 have none and are
+	// matched by inode alone.
+	Head       uint32 `json:"head,omitempty"`
+	HeadLength int64  `json:"head_length,omitempty"`
 	// Time is the time of the last line read, zero when unknown.
 	Time time.Time `json:"time,omitzero"`
+}
+
+// names reports whether file is the file the position was saved in, by the
+// checksum of its first bytes; the caller has compared the inode.
+func (p *filePosition) names(file *os.File) (bool, error) {
+	if p.HeadLength <= 0 {
+		return true, nil
+	}
+	head := make([]byte, p.HeadLength)
+	if _, err := file.ReadAt(head, 0); err != nil {
+		if errors.Is(err, io.EOF) {
+			return false, nil
+		}
+		return false, fmt.Errorf("read access log: %w", err)
+	}
+	return crc32.ChecksumIEEE(head) == p.Head, nil
 }
 
 // follower reads one access log file, following it like tail -F. It detects
@@ -36,6 +64,8 @@ type follower struct {
 	pending []byte
 	inode   uint64
 	offset  int64
+	// head holds the first bytes of the file, min(offset, headSize) of them.
+	head []byte
 
 	// queue holds the files to read after the current one, oldest first;
 	// the last is the newest file seen at path.
@@ -67,15 +97,23 @@ func openFollower(path string, position *filePosition) (*follower, resume, error
 		return nil, resume{}, fmt.Errorf("stat access log: %w", err)
 	}
 	current := inodeOf(info)
-	switch {
-	case position == nil || position.Inode == 0:
+	if position == nil || position.Inode == 0 {
 		return startFollower(path, file, current, info.Size(), nil, resume{})
-	case position.Inode == current && position.Offset >= 0 && position.Offset <= info.Size():
+	}
+	same := position.Inode == current
+	if same {
+		if same, err = position.names(file); err != nil {
+			file.Close()
+			return nil, resume{}, err
+		}
+	}
+	switch {
+	case same && position.Offset >= 0 && position.Offset <= info.Size():
 		return startFollower(path, file, current, position.Offset, nil, resume{})
-	case position.Inode == current:
+	case same:
 		return startFollower(path, file, current, 0, nil, resume{Lost: true})
 	}
-	rotated, err := rotatedFiles(path, position.Inode, current)
+	rotated, err := rotatedFiles(path, position, current)
 	if err != nil {
 		file.Close()
 		return nil, resume{}, err
@@ -99,6 +137,11 @@ func openFollower(path string, position *filePosition) (*follower, resume, error
 
 // startFollower returns a follower reading file from offset.
 func startFollower(path string, file *os.File, inode uint64, offset int64, queue []*os.File, started resume) (*follower, resume, error) {
+	head := make([]byte, min(offset, headSize))
+	if _, err := file.ReadAt(head, 0); err != nil {
+		closeAll(append(queue, file))
+		return nil, resume{}, fmt.Errorf("read access log: %w", err)
+	}
 	if _, err := file.Seek(offset, io.SeekStart); err != nil {
 		closeAll(append(queue, file))
 		return nil, resume{}, fmt.Errorf("seek access log: %w", err)
@@ -109,15 +152,17 @@ func startFollower(path string, file *os.File, inode uint64, offset int64, queue
 		reader: bufio.NewReader(file),
 		inode:  inode,
 		offset: offset,
+		head:   head,
 		queue:  queue,
 	}, started, nil
 }
 
-// rotatedFiles opens the file with inode saved next to path, and the files
-// rotated after it, oldest first. Rotated files share the access log's name as
-// a prefix (access.log.1, access.log-20261217); compressed ones cannot be
-// read and are skipped. It returns nothing when the saved file is gone.
-func rotatedFiles(path string, saved, current uint64) ([]*os.File, error) {
+// rotatedFiles opens the file the position was saved in, found next to path,
+// and the files rotated after it, oldest first. Rotated files share the access
+// log's name as a prefix (access.log.1, access.log-20261217); compressed ones
+// cannot be read and are skipped. It returns nothing when the saved file is
+// gone.
+func rotatedFiles(path string, position *filePosition, current uint64) ([]*os.File, error) {
 	dir, base := filepath.Split(path)
 	if dir == "" {
 		dir = "."
@@ -148,8 +193,14 @@ func rotatedFiles(path string, saved, current uint64) ([]*os.File, error) {
 			continue
 		}
 		candidates = append(candidates, candidate{path: filepath.Join(dir, name), modified: info.ModTime(), inode: inode})
-		if inode == saved {
-			savedAt, found = info.ModTime(), true
+		if inode == position.Inode {
+			named, err := namedBy(position, filepath.Join(dir, name))
+			if err != nil {
+				return nil, err
+			}
+			if named {
+				savedAt, found = info.ModTime(), true
+			}
 		}
 	}
 	if !found {
@@ -158,7 +209,7 @@ func rotatedFiles(path string, saved, current uint64) ([]*os.File, error) {
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].modified.Before(candidates[j].modified) })
 	var files []*os.File
 	for _, c := range candidates {
-		if c.inode != saved && !c.modified.After(savedAt) {
+		if c.inode != position.Inode && !c.modified.After(savedAt) {
 			continue
 		}
 		file, err := os.Open(c.path)
@@ -169,6 +220,16 @@ func rotatedFiles(path string, saved, current uint64) ([]*os.File, error) {
 		files = append(files, file)
 	}
 	return files, nil
+}
+
+// namedBy reports whether the file at path is the one position was saved in.
+func namedBy(position *filePosition, path string) (bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return false, fmt.Errorf("open rotated access log: %w", err)
+	}
+	defer file.Close()
+	return position.names(file)
 }
 
 // compressed reports whether a rotated file name has a compression suffix.
@@ -216,12 +277,16 @@ func (f *follower) readLine() (string, filePosition, error) {
 	for {
 		chunk, err := f.reader.ReadSlice('\n')
 		f.pending = append(f.pending, chunk...)
+		if missing := headSize - len(f.head); missing > 0 {
+			f.head = append(f.head, chunk[:min(missing, len(chunk))]...)
+		}
 		f.offset += int64(len(chunk))
 		switch {
 		case err == nil:
 			text := string(f.pending)
 			f.pending = f.pending[:0]
-			return strings.TrimRight(text, "\r\n"), filePosition{Inode: f.inode, Offset: f.offset}, nil
+			return strings.TrimRight(text, "\r\n"), filePosition{Inode: f.inode, Offset: f.offset,
+				Head: crc32.ChecksumIEEE(f.head), HeadLength: int64(len(f.head))}, nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):
@@ -260,6 +325,7 @@ func (f *follower) checkRotation() error {
 			}
 			f.reader.Reset(f.file)
 			f.pending = f.pending[:0]
+			f.head = f.head[:0]
 			f.offset = 0
 		}
 	case inode != newest:
@@ -286,6 +352,7 @@ func (f *follower) advance() error {
 	f.pending = f.pending[:0]
 	f.inode = inodeOf(info)
 	f.offset = 0
+	f.head = nil
 	if err := old.Close(); err != nil {
 		return fmt.Errorf("close access log: %w", err)
 	}

@@ -71,7 +71,9 @@ All notable changes to Raedar are listed here. The format follows
 - **Lines were lost when the log rotated while Raedar was stopped.** Raedar
   now finds the rotated file by its inode, reads it to its end, then any later
   rotated files, then the current file. A gap event says when the rotated file
-  was gone.
+  was gone. A saved position also checks the file's first bytes, so a new file
+  that the filesystem gave the old file's inode is read from its start instead
+  of from the old offset.
 - **Late hours never reached the hourly views.** Minutes written for hours
   older than the rollup's window are queued in the same transaction
   (`rollup_pending`), and the rollup recomputes those hours within 5 minutes.

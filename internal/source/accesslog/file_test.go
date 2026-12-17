@@ -153,6 +153,27 @@ func inode(t *testing.T, path string) uint64 {
 	return inodeOf(info)
 }
 
+// savedAfter returns the position the follower saves after the first n lines
+// of the file.
+func savedAfter(t *testing.T, path string, n int) *filePosition {
+	t.Helper()
+	reader, _, err := openFollower(path, &filePosition{Inode: inode(t, path)})
+	if err != nil {
+		t.Fatalf("openFollower() error = %v", err)
+	}
+	defer reader.close()
+	var position filePosition
+	for i := 0; i < n; i++ {
+		if _, position, err = reader.next(); err != nil {
+			t.Fatalf("next() error = %v", err)
+		}
+	}
+	if position.Offset != lineEnd(t, path, n) || position.HeadLength != position.Offset {
+		t.Fatalf("saved position = %+v, want the end of line %d with its head", position, n)
+	}
+	return &position
+}
+
 // lineEnd returns the offset just after the first n lines of the file.
 func lineEnd(t *testing.T, path string, n int) int64 {
 	t.Helper()
@@ -190,7 +211,7 @@ func TestFollowerStartsAtTheEndWithoutAPosition(t *testing.T) {
 
 func TestFollowerResumesInTheFileRotatedWhileStopped(t *testing.T) {
 	path := writeFile(t, "old-1", "old-2", "old-3")
-	saved := &filePosition{Inode: inode(t, path), Offset: lineEnd(t, path, 1)}
+	saved := savedAfter(t, path, 1)
 	// While Raedar is stopped the log is rotated twice.
 	if err := os.Rename(path, path+".2"); err != nil {
 		t.Fatalf("rename: %v", err)
@@ -225,7 +246,7 @@ func TestFollowerResumesInTheFileRotatedWhileStopped(t *testing.T) {
 
 func TestFollowerReadsTheNewFileWhenTheRotatedOneIsGone(t *testing.T) {
 	path := writeFile(t, "old-1", "old-2")
-	saved := &filePosition{Inode: inode(t, path), Offset: lineEnd(t, path, 1)}
+	saved := savedAfter(t, path, 1)
 	if err := os.Remove(path); err != nil {
 		t.Fatalf("remove: %v", err)
 	}
@@ -241,9 +262,47 @@ func TestFollowerReadsTheNewFileWhenTheRotatedOneIsGone(t *testing.T) {
 	assertLines(t, followerLines(t, reader), []string{"new-1", "new-2"})
 }
 
+// TestFollowerTellsAReusedInodeByItsFirstLine covers a log deleted while
+// Raedar was stopped whose inode went to the new file, as some filesystems do
+// at once. Rewriting the file in place keeps the inode on every filesystem.
+func TestFollowerTellsAReusedInodeByItsFirstLine(t *testing.T) {
+	path := writeFile(t, "old-1", "old-2")
+	saved := savedAfter(t, path, 1)
+	if err := os.WriteFile(path, []byte("new-1\nnew-2\n"), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	if inode(t, path) != saved.Inode {
+		t.Fatal("the rewrite changed the inode")
+	}
+	reader, started, err := openFollower(path, saved)
+	if err != nil {
+		t.Fatalf("openFollower() error = %v", err)
+	}
+	defer reader.close()
+	if !started.Lost {
+		t.Error("Lost = false, want the lines of the replaced file reported")
+	}
+	assertLines(t, followerLines(t, reader), []string{"new-1", "new-2"})
+}
+
+// TestFollowerResumesAPositionWithoutHead covers a position saved by 1.0,
+// which names its file by inode alone.
+func TestFollowerResumesAPositionWithoutHead(t *testing.T) {
+	path := writeFile(t, "old-1", "old-2")
+	reader, started, err := openFollower(path, &filePosition{Inode: inode(t, path), Offset: lineEnd(t, path, 1)})
+	if err != nil {
+		t.Fatalf("openFollower() error = %v", err)
+	}
+	defer reader.close()
+	if started.Lost {
+		t.Error("Lost = true, want the 1.0 position resumed")
+	}
+	assertLines(t, followerLines(t, reader), []string{"old-2"})
+}
+
 func TestFollowerReadsFromTheStartAfterATruncationWhileStopped(t *testing.T) {
 	path := writeFile(t, "old-1", "old-2", "old-3")
-	saved := &filePosition{Inode: inode(t, path), Offset: lineEnd(t, path, 3)}
+	saved := savedAfter(t, path, 3)
 	if err := os.Truncate(path, 0); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
