@@ -16,7 +16,6 @@ env:
   DOCKER_BUILDKIT: "1"
   BUILDKIT_PROGRESS: plain
   GO_IMAGE: golang:1.27-alpine
-  GOPROXY: https://mirror.abrha.net/repository/go/,direct
 
 targets:
   production:
