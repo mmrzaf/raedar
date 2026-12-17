@@ -18,8 +18,8 @@ const pathDepth = 6
 const truncation = "…"
 
 // NormalizePath reduces a request path to a pattern: the query string and
-// fragment are removed, identifier-looking segments become :n, :uuid, :hex or
-// :token, a last segment with a static file extension becomes *.<ext>, and
+// fragment are removed, identifier-looking segments become :n, :uuid, :hex,
+// :date or :token, a last segment with a static file extension becomes *.<ext>, and
 // paths deeper than six segments keep the first six and end in /….
 func NormalizePath(path string) string {
 	if index := strings.IndexAny(path, "?#"); index >= 0 {
@@ -67,10 +67,38 @@ func normalizeSegment(segment string, last bool) string {
 		return ":uuid"
 	case len(segment) >= 16 && isHex(segment):
 		return ":hex"
-	case len(segment) >= 24 && mixesLettersAndDigits(segment):
+	case isDate(segment):
+		return ":date"
+	case len(segment) >= 24 && mixesLettersAndDigits(segment),
+		len(segment) >= 8 && 2*countDigits(segment) >= len(segment):
 		return ":token"
 	}
 	return segment
+}
+
+// isDate reports whether a segment starts with a YYYY-MM-DD date, alone or
+// followed by a time, as in release or backup folders.
+func isDate(segment string) bool {
+	if len(segment) < 10 || segment[4] != '-' || segment[7] != '-' {
+		return false
+	}
+	for _, i := range []int{0, 1, 2, 3, 5, 6, 8, 9} {
+		if !isDigit(segment[i]) {
+			return false
+		}
+	}
+	return len(segment) == 10 || !isDigit(segment[10]) && segment[10] != '-'
+}
+
+// countDigits returns the number of digits in a segment.
+func countDigits(segment string) int {
+	digits := 0
+	for i := 0; i < len(segment); i++ {
+		if isDigit(segment[i]) {
+			digits++
+		}
+	}
+	return digits
 }
 
 // staticExtension returns the pattern for a static file extension.
