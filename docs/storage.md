@@ -69,7 +69,7 @@ Percentiles are computed in Go from the summed histogram.
 
 ## Rollups
 
-Every local hour at :05, Raedar recomputes the hourly tables for the last 3 complete local hours from the minute tables and replaces those rows. Recomputing more than one hour absorbs late access log lines and restarts. At startup, hourly rows that do not start on a local hour boundary of the configured zone (after changing `RAEDAR_TZ`, or from before hours followed the zone) are rebuilt from the minute tables for as far back as those still exist; older rows stay as they are.
+Every local hour at :05, Raedar recomputes the hourly tables for the last 3 complete local hours from the minute tables and replaces those rows. Access log minutes written for older hours, as after downtime, are queued in `rollup_pending` in the same transaction as the minutes themselves; the rollup recomputes their local hours too, as long as minute retention still holds them, and clears the queue in its own transaction. At startup Raedar also queues every hour after the newest hourly row, such as the hour it stopped in, which was written live and would otherwise fall out of the recomputed window during a long downtime. It checks the queue at startup and every 5 minutes and rolls up as soon as hours wait, so a catch-up reaches the hourly views without waiting for the next hour. At startup, hourly rows that do not start on a local hour boundary of the configured zone (after changing `RAEDAR_TZ`, or from before hours followed the zone) are rebuilt from the minute tables for as far back as those still exist; older rows stay as they are.
 
 Rollups use:
 

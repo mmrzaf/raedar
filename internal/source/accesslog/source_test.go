@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mmrzaf/raedar/internal/store"
 )
 
 func TestSourceReplaysTheSampleLog(t *testing.T) {
@@ -151,6 +153,67 @@ func TestSourceHandlesRenameRotation(t *testing.T) {
 		if !measurements[i].Time.Equal(line.Time) {
 			t.Errorf("measurement %d time = %v, want %v", i, measurements[i].Time, line.Time)
 		}
+	}
+}
+
+func TestSourceResumesAcrossARotationWhileStopped(t *testing.T) {
+	lines := sampleLines(t, "sample.log")
+	path := writeFile(t, lines[0], lines[1])
+	model := &testModel{routeID: 1}
+	state := &testState{position: positionAtStart(t, path)}
+	first := &testCounter{}
+	runUntil(t, newSource(path, model, state, first), first, 2)
+	saved := first.lastPosition()
+	var position filePosition
+	if err := json.Unmarshal(saved, &position); err != nil {
+		t.Fatalf("decode position: %v", err)
+	}
+	if want, _ := parseLine([]byte(lines[1])); !position.Time.Equal(want.Time) {
+		t.Errorf("position time = %v, want the last line's time %v", position.Time, want.Time)
+	}
+
+	// Stopped: more lines go to the file, which is then rotated.
+	appendFile(t, path, lines[2])
+	if err := os.Rename(path, path+".1"); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	appendFile(t, path, lines[3])
+	state.position = saved
+	resumed := &testCounter{}
+	runUntil(t, newSource(path, model, state, resumed), resumed, 2)
+	if got := len(resumed.counted()); got != 2 {
+		t.Fatalf("measurements after the restart = %d, want 2", got)
+	}
+	if events := state.recorded(); len(events) != 0 {
+		t.Errorf("events = %+v, want none when nothing was lost", events)
+	}
+}
+
+func TestSourceRecordsLinesLostToRotation(t *testing.T) {
+	lines := sampleLines(t, "sample.log")
+	path := writeFile(t, lines[0])
+	model := &testModel{routeID: 1}
+	state := &testState{position: positionAtStart(t, path)}
+	first := &testCounter{}
+	runUntil(t, newSource(path, model, state, first), first, 1)
+
+	// Stopped: the file is rotated and the rotated file removed.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	appendFile(t, path, lines[1])
+	state.position = first.lastPosition()
+	resumed := &testCounter{}
+	runUntil(t, newSource(path, model, state, resumed), resumed, 1)
+	events := state.recorded()
+	if len(events) != 1 {
+		t.Fatalf("events = %+v, want one gap event", events)
+	}
+	if events[0].Kind != store.EventGap || events[0].Severity != store.SeverityWarning || events[0].Subject != SourceName {
+		t.Errorf("event = %+v, want a warning gap event for the access log", events[0])
+	}
+	if !strings.Contains(events[0].Title, "lost") {
+		t.Errorf("title = %q, want it to say lines were lost", events[0].Title)
 	}
 }
 

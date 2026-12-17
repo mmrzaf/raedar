@@ -54,12 +54,15 @@ type State interface {
 	SourcePosition(ctx context.Context, source string) ([]byte, error)
 	// RecordSourceStatus records the state of one source.
 	RecordSourceStatus(ctx context.Context, source, status, lastError string, at time.Time) error
+	// AddEvent records one event.
+	AddEvent(ctx context.Context, event store.Event) (int64, error)
 }
 
 // Counter counts access log measurements.
 type Counter interface {
-	// Add counts one measurement.
-	Add(measurement aggregate.Measurement)
+	// Add counts one measurement. It waits while the counter cannot take
+	// more, and returns ctx's error when ctx ends first.
+	Add(ctx context.Context, measurement aggregate.Measurement) error
 	// SetPosition records how far the source has read; the position is
 	// written with the next flush.
 	SetPosition(position []byte)
@@ -142,11 +145,14 @@ func (s *Source) runFile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	reader, err := openFollower(s.options.Path, position)
+	reader, started, err := openFollower(s.options.Path, position)
 	if err != nil {
 		return err
 	}
 	defer reader.close()
+	if started.Lost {
+		s.recordLoss(ctx, position)
+	}
 	s.status.Report(ctx, store.StatusOK, nil)
 	for ctx.Err() == nil {
 		text, at, err := reader.next()
@@ -164,11 +170,43 @@ func (s *Source) runFile(ctx context.Context) error {
 			s.logger.Debug("skipping a line that is not an access log entry")
 			continue
 		}
+		at.Time = line.Time
 		if err := s.measure(ctx, line, marshalPosition(at)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recordLoss records that lines after the saved position could not be read
+// because the access log was rotated away or truncated while Raedar was not
+// reading it.
+func (s *Source) recordLoss(ctx context.Context, position *filePosition) {
+	now := s.clock.Now()
+	title := "access log lines lost: the file was rotated or truncated while Raedar was not reading it"
+	if !position.Time.IsZero() {
+		title = fmt.Sprintf("access log lines after %s lost: the file was rotated or truncated while Raedar was not reading it",
+			position.Time.UTC().Format(time.RFC3339))
+	}
+	s.logger.Warn(title)
+	payload, err := json.Marshal(struct {
+		From time.Time `json:"from,omitzero"`
+		To   time.Time `json:"to"`
+	}{From: position.Time, To: now})
+	if err != nil {
+		s.logger.Warn("encode gap event", slog.String("error", err.Error()))
+		return
+	}
+	if _, err := s.state.AddEvent(ctx, store.Event{
+		TS:       now,
+		Kind:     store.EventGap,
+		Severity: store.SeverityWarning,
+		Subject:  SourceName,
+		Title:    title,
+		Data:     payload,
+	}); err != nil {
+		s.logger.Warn("record gap event", slog.String("error", err.Error()))
+	}
 }
 
 // runContainer follows the Traefik container's output until ctx is done.
@@ -254,7 +292,7 @@ func (s *Source) handleContainerLine(ctx context.Context, text string) {
 		s.counter.SetPosition(position)
 		return
 	}
-	if err := s.measure(ctx, line, position); err != nil {
+	if err := s.measure(ctx, line, position); err != nil && ctx.Err() == nil {
 		s.logger.Warn("count access log line", slog.String("error", err.Error()))
 	}
 }
@@ -265,7 +303,7 @@ func (s *Source) measure(ctx context.Context, line Line, position []byte) error 
 	if err != nil {
 		return err
 	}
-	s.counter.Add(aggregate.Measurement{
+	if err := s.counter.Add(ctx, aggregate.Measurement{
 		RouteID:      route.ID,
 		Time:         line.Time,
 		Method:       line.Method,
@@ -275,7 +313,9 @@ func (s *Source) measure(ctx context.Context, line Line, position []byte) error 
 		Bytes:        line.Bytes,
 		LatencyMS:    float64(line.Duration) / float64(time.Millisecond),
 		CountLatency: line.countLatency(route.LatencyIgnore),
-	})
+	}); err != nil {
+		return err
+	}
 	s.counter.SetPosition(position)
 	return nil
 }

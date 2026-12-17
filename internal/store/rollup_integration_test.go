@@ -69,7 +69,7 @@ func TestRollup(t *testing.T) {
 		t.Fatalf("InsertDiskMinute() error = %v", err)
 	}
 
-	if err := st.Rollup(ctx, base.Add(65*time.Minute), time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, base.Add(65*time.Minute), time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	var requests, s5xx, noBackend, bytes int64
@@ -126,7 +126,7 @@ func TestRollup(t *testing.T) {
 	}}}); err != nil {
 		t.Fatalf("second FlushBuckets() error = %v", err)
 	}
-	if err := st.Rollup(ctx, base.Add(65*time.Minute), time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, base.Add(65*time.Minute), time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("second Rollup() error = %v", err)
 	}
 	if err := st.pool.QueryRow(ctx, `select requests from route_hour where route_id = $1 and ts = $2`,
@@ -152,7 +152,7 @@ func TestRollupRecomputesOnlyCompleteHours(t *testing.T) {
 			t.Fatalf("FlushBuckets() error = %v", err)
 		}
 	}
-	if err := st.Rollup(ctx, now, time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, now, time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	var hours []time.Time
@@ -199,7 +199,7 @@ func TestRollupFollowsLocalHours(t *testing.T) {
 			t.Fatalf("FlushBuckets() error = %v", err)
 		}
 	}
-	if err := st.Rollup(ctx, time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC), tehran); err != nil {
+	if _, err := st.Rollup(ctx, time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC), tehran, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	rows, err := st.pool.Query(ctx, `select ts, requests from route_hour order by ts`)
@@ -279,5 +279,50 @@ func TestRealignRollupsRebuildsMisalignedHours(t *testing.T) {
 	again, err := st.RealignRollups(ctx, tehran, 14*24*time.Hour, now)
 	if err != nil || again != 0 {
 		t.Errorf("second RealignRollups() = %d, %v, want nothing to do", again, err)
+	}
+}
+
+// TestQueueUnrolledHoursCoversTheHourRaedarStoppedIn covers a restart after a
+// long downtime: the hour Raedar stopped in was written live, so nothing
+// queued it, and it is older than the hours the rollup recomputes anyway.
+func TestQueueUnrolledHoursCoversTheHourRaedarStoppedIn(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	stopped := time.Date(2026, 10, 18, 10, 30, 0, 0, time.UTC)
+	routeID := insertRoute(t, st, "shop@docker")
+	// The hour before the stop was rolled up; the stop hour has live minutes.
+	for _, at := range []time.Time{stopped.Add(-time.Hour), stopped.Add(-10 * time.Minute)} {
+		if err := st.FlushBuckets(ctx, Flush{Minutes: []RouteMinute{{RouteID: routeID, TS: at, Requests: 2}}, At: at}); err != nil {
+			t.Fatalf("FlushBuckets() error = %v", err)
+		}
+		if err := st.InsertHostMinute(ctx, HostMinute{TS: at, CPUPercent: 10, MemTotal: 100, MemAvailable: 50}); err != nil {
+			t.Fatalf("InsertHostMinute() error = %v", err)
+		}
+	}
+	if _, err := st.Rollup(ctx, stopped, time.UTC, 7*24*time.Hour); err != nil {
+		t.Fatalf("Rollup() at the stop error = %v", err)
+	}
+	restarted := stopped.Add(4 * time.Hour)
+	if err := st.QueueUnrolledHours(ctx, restarted, 7*24*time.Hour); err != nil {
+		t.Fatalf("QueueUnrolledHours() error = %v", err)
+	}
+	if _, err := st.Rollup(ctx, restarted, time.UTC, 7*24*time.Hour); err != nil {
+		t.Fatalf("Rollup() after the restart error = %v", err)
+	}
+	stopHour := stopped.Truncate(time.Hour)
+	for _, table := range []string{"route_hour", "host_hour"} {
+		var rows int
+		if err := st.pool.QueryRow(ctx, `select count(*) from `+table+` where ts = $1`, stopHour).Scan(&rows); err != nil {
+			t.Fatalf("read %s: %v", table, err)
+		}
+		if rows != 1 {
+			t.Errorf("%s rows for the stop hour = %d, want 1", table, rows)
+		}
+	}
+	if pending, err := st.RollupPending(ctx); err != nil || pending {
+		t.Errorf("RollupPending() = %v, %v; want an empty queue after the rollup", pending, err)
 	}
 }

@@ -82,7 +82,7 @@ func newIntegrationServer(t *testing.T) (*Server, *store.Store, *pgx.Conn, *disc
 	}); err != nil {
 		t.Fatalf("FlushBuckets() error = %v", err)
 	}
-	if err := st.Rollup(ctx, now, time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, now, time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	if _, err := st.InsertIncident(ctx, store.Incident{

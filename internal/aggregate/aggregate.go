@@ -2,13 +2,12 @@ package aggregate
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/backoff"
 	"github.com/mmrzaf/raedar/internal/clock"
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -16,12 +15,18 @@ import (
 const (
 	// flushDelay is how long after a minute boundary the buckets are written.
 	flushDelay = 15 * time.Second
-	// lateWindow is how long a minute or window bucket accepts late lines
-	// after it ends.
+	// lateWindow is how long a bucket stays in memory after it ends, measured
+	// against the newest line read, so lines that arrive slightly out of
+	// order join the bucket before it is written for good.
 	lateWindow = 5 * time.Minute
-	// bufferWindow is how long unwritten buckets are kept while the database
-	// is unreachable.
-	bufferWindow = 30 * time.Minute
+	// maxDirty bounds the buckets with unwritten content. When the source
+	// reads faster than once-a-minute flushes write, as when it catches up
+	// after downtime, reaching the bound flushes early; while the database
+	// cannot be written, Add waits instead of growing or dropping data.
+	maxDirty = 20000
+	// retryBase and retryMax bound the delay before a failed flush is retried.
+	retryBase = time.Second
+	retryMax  = 30 * time.Second
 	// MaxPatterns is the number of distinct path patterns kept per route and
 	// 10-minute window; further patterns are counted under OtherPattern.
 	MaxPatterns = 300
@@ -56,10 +61,11 @@ type Measurement struct {
 // Aggregator keeps open per-minute route buckets and per-path window buckets
 // and writes them to the database. It is safe for concurrent use.
 type Aggregator struct {
-	store  *store.Store
-	source string
-	logger *slog.Logger
-	clock  clock.Clock
+	store     *store.Store
+	source    string
+	logger    *slog.Logger
+	clock     clock.Clock
+	retention time.Duration
 
 	mu          sync.Mutex
 	minutes     map[routeMinuteKey]*minuteBucket
@@ -67,9 +73,20 @@ type Aggregator struct {
 	patterns    map[routeWindowKey]map[string]bool
 	position    []byte
 	positionNew bool
-	latePending int64
-	gaps        []gap
-	writeFailed bool
+	// newest is the time of the newest line counted; buckets close relative
+	// to it, so a backlog read long after the fact still fills its own
+	// minutes.
+	newest time.Time
+	// dirty counts the buckets with unwritten content.
+	dirty int
+	// expired counts the lines skipped since the last flush because they are
+	// older than the minute retention.
+	expired int64
+	// written is closed and replaced after every successful flush; Add waits
+	// on it while the unwritten buckets are at their bound.
+	written chan struct{}
+	// full asks Run to flush before the next minute.
+	full chan struct{}
 }
 
 // routeMinuteKey identifies one route's minute bucket.
@@ -109,45 +126,64 @@ type windowBucket struct {
 	dirty                bool
 }
 
-// gap is one run of dropped minutes.
-type gap struct {
-	from, to time.Time
-}
-
 // New returns an aggregator that writes through st for the given source.
-func New(st *store.Store, source string, logger *slog.Logger, clock clock.Clock) *Aggregator {
+// Lines older than retention, the minute retention, are skipped: their rows
+// would be deleted at the next cleanup and their hours can no longer be
+// rolled up.
+func New(st *store.Store, source string, logger *slog.Logger, clock clock.Clock, retention time.Duration) *Aggregator {
 	return &Aggregator{
-		store:    st,
-		source:   source,
-		logger:   logger,
-		clock:    clock,
-		minutes:  make(map[routeMinuteKey]*minuteBucket),
-		windows:  make(map[pathWindowKey]*windowBucket),
-		patterns: make(map[routeWindowKey]map[string]bool),
+		store:     st,
+		source:    source,
+		logger:    logger,
+		clock:     clock,
+		retention: retention,
+		minutes:   make(map[routeMinuteKey]*minuteBucket),
+		windows:   make(map[pathWindowKey]*windowBucket),
+		patterns:  make(map[routeWindowKey]map[string]bool),
+		written:   make(chan struct{}),
+		full:      make(chan struct{}, 1),
 	}
 }
 
-// Add counts one measurement. A measurement whose minute closed more than
-// lateWindow ago is counted in the oldest open minute.
-func (a *Aggregator) Add(measurement Measurement) {
+// Add counts one measurement in its own minute, however late it arrives; a
+// time in the future counts in the current minute. While the unwritten
+// buckets are at their bound, Add waits for a flush, so a source that cannot
+// be written stops reading instead of losing lines. It returns ctx's error
+// when ctx ends first.
+func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
 	a.mu.Lock()
+	for a.dirty >= maxDirty {
+		written := a.written
+		a.requestFlush()
+		a.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-written:
+		}
+		a.mu.Lock()
+	}
 	defer a.mu.Unlock()
 	now := a.clock.Now()
 	minute := measurement.Time.UTC().Truncate(time.Minute)
 	if current := now.Truncate(time.Minute); minute.After(current) {
 		minute = current
 	}
-	if now.Sub(minute) > lateWindow+time.Minute {
-		if oldest, ok := a.oldestMinute(); ok {
-			minute = oldest
-			a.latePending++
-		}
+	if a.retention > 0 && minute.Before(now.Add(-a.retention)) {
+		a.expired++
+		return nil
+	}
+	if minute.After(a.newest) {
+		a.newest = minute
 	}
 	key := routeMinuteKey{routeID: measurement.RouteID, minute: minute}
 	bucket := a.minutes[key]
 	if bucket == nil {
 		bucket = &minuteBucket{}
 		a.minutes[key] = bucket
+	}
+	if !bucket.dirty {
+		a.dirty++
 	}
 	bucket.add(measurement)
 	windowKey := routeWindowKey{routeID: measurement.RouteID, window: minute.Truncate(windowSize)}
@@ -162,7 +198,22 @@ func (a *Aggregator) Add(measurement Measurement) {
 		window = &windowBucket{}
 		a.windows[pathKey] = window
 	}
+	if !window.dirty {
+		a.dirty++
+	}
 	window.add(measurement)
+	if a.dirty >= maxDirty {
+		a.requestFlush()
+	}
+	return nil
+}
+
+// requestFlush asks Run to flush now. The caller holds a.mu.
+func (a *Aggregator) requestFlush() {
+	select {
+	case a.full <- struct{}{}:
+	default:
+	}
 }
 
 // SetPosition records how far the source has read; the position is written
@@ -174,20 +225,16 @@ func (a *Aggregator) SetPosition(position []byte) {
 	a.positionNew = true
 }
 
-// Flush writes the accumulated buckets, the source position and any gap
-// events in one transaction and clears what it wrote. Buckets stay open for
-// late lines. Buckets whose content stayed unwritten for bufferWindow are
-// dropped and recorded as a gap.
+// Flush writes the accumulated buckets and the source position in one
+// transaction and clears what it wrote. Buckets stay in memory for lines that
+// arrive slightly out of order. When the write fails, everything stays
+// unwritten for the next attempt.
 func (a *Aggregator) Flush(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.clock.Now()
-	if a.writeFailed {
-		a.dropOldest(now)
-	}
 	flush := store.Flush{
 		Source: a.source,
-		Gaps:   a.gapEvents(now),
 		At:     now,
 	}
 	if a.positionNew {
@@ -228,14 +275,13 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	}
 	sortMinuteRows(flush.Minutes)
 	sortWindowRows(flush.Windows)
-	if len(flush.Minutes) == 0 && len(flush.Windows) == 0 && len(flush.Position) == 0 && len(flush.Gaps) == 0 {
+	if len(flush.Minutes) == 0 && len(flush.Windows) == 0 && len(flush.Position) == 0 {
+		a.reportExpired()
 		return nil
 	}
 	if err := a.store.FlushBuckets(ctx, flush); err != nil {
-		a.writeFailed = true
 		return err
 	}
-	a.writeFailed = false
 	for _, bucket := range a.minutes {
 		if bucket.dirty {
 			bucket.clear()
@@ -247,27 +293,54 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 		}
 	}
 	a.positionNew = false
-	a.gaps = nil
-	if a.latePending > 0 {
-		a.logger.Warn("late access log lines", slog.Int64("count", a.latePending))
-		a.latePending = 0
+	a.dirty = 0
+	close(a.written)
+	a.written = make(chan struct{})
+	a.reportExpired()
+	edge := a.newest
+	if edge.After(now) {
+		edge = now
 	}
-	a.prune(now)
+	a.prune(edge)
 	return nil
 }
 
-// Run writes the buckets fifteen seconds after every minute boundary until
-// ctx is done.
+// reportExpired logs the lines skipped for being older than the retention.
+// The caller holds a.mu.
+func (a *Aggregator) reportExpired() {
+	if a.expired == 0 {
+		return
+	}
+	a.logger.Warn("skipped access log lines older than the minute retention",
+		slog.Int64("lines", a.expired), slog.Duration("retention", a.retention))
+	a.expired = 0
+}
+
+// Run writes the buckets fifteen seconds after every minute boundary, and
+// sooner when the unwritten buckets reach their bound, until ctx is done. A
+// failed write is retried with a growing delay.
 func (a *Aggregator) Run(ctx context.Context) error {
+	retries := backoff.New(retryBase, retryMax)
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-a.clock.After(a.nextFlushDelay()):
+		case <-a.full:
 		}
 		if err := a.Flush(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			a.logger.Warn("flush access log buckets", slog.String("error", err.Error()))
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-a.clock.After(retries.Next()):
+			}
+			continue
 		}
+		retries.Reset()
 	}
 }
 
@@ -358,106 +431,24 @@ func (a *Aggregator) pattern(key routeWindowKey, measurement Measurement) string
 	return pattern
 }
 
-// oldestMinute returns the oldest open minute bucket.
-func (a *Aggregator) oldestMinute() (time.Time, bool) {
-	var oldest time.Time
-	found := false
-	for key := range a.minutes {
-		if !found || key.minute.Before(oldest) {
-			oldest, found = key.minute, true
-		}
-	}
-	return oldest, found
-}
-
-// prune removes the buckets that are closed and fully written.
-func (a *Aggregator) prune(now time.Time) {
+// prune removes the buckets that are fully written and ended more than
+// lateWindow before edge, the newest line's minute capped at the clock.
+func (a *Aggregator) prune(edge time.Time) {
 	for key, bucket := range a.minutes {
-		if !bucket.dirty && now.After(key.minute.Add(time.Minute+lateWindow)) {
+		if !bucket.dirty && edge.After(key.minute.Add(time.Minute+lateWindow)) {
 			delete(a.minutes, key)
 		}
 	}
 	for key, bucket := range a.windows {
-		if !bucket.dirty && now.After(key.window.Add(windowSize+lateWindow)) {
+		if !bucket.dirty && edge.After(key.window.Add(windowSize+lateWindow)) {
 			delete(a.windows, key)
 		}
 	}
 	for key := range a.patterns {
-		if now.After(key.window.Add(windowSize + lateWindow)) {
+		if edge.After(key.window.Add(windowSize + lateWindow)) {
 			delete(a.patterns, key)
 		}
 	}
-}
-
-// dropOldest drops the minute buckets whose content stayed unwritten for
-// bufferWindow and records the gap they leave.
-func (a *Aggregator) dropOldest(now time.Time) {
-	for key, bucket := range a.minutes {
-		if !bucket.dirty || now.Before(key.minute.Add(time.Minute+bufferWindow)) {
-			continue
-		}
-		a.addGap(key.minute)
-		delete(a.minutes, key)
-	}
-	for key, bucket := range a.windows {
-		if !bucket.dirty || now.Before(key.window.Add(windowSize+bufferWindow)) {
-			continue
-		}
-		delete(a.windows, key)
-	}
-}
-
-// addGap extends the pending gap to cover one dropped minute.
-func (a *Aggregator) addGap(minute time.Time) {
-	if len(a.gaps) == 0 {
-		a.gaps = append(a.gaps, gap{from: minute, to: minute})
-		return
-	}
-	last := &a.gaps[len(a.gaps)-1]
-	if minute.After(last.to) && minute.Sub(last.to) > time.Minute {
-		a.gaps = append(a.gaps, gap{from: minute, to: minute})
-		return
-	}
-	if minute.Before(last.from) {
-		last.from = minute
-	}
-	if minute.After(last.to) {
-		last.to = minute
-	}
-}
-
-// gapEvents returns one event per run of dropped minutes.
-func (a *Aggregator) gapEvents(now time.Time) []store.Event {
-	events := make([]store.Event, 0, len(a.gaps))
-	for _, dropped := range a.gaps {
-		minutes := int(dropped.to.Sub(dropped.from)/time.Minute) + 1
-		payload, err := json.Marshal(struct {
-			From    time.Time `json:"from"`
-			To      time.Time `json:"to"`
-			Minutes int       `json:"minutes"`
-		}{From: dropped.from, To: dropped.to, Minutes: minutes})
-		if err != nil {
-			a.logger.Warn("encode gap event", slog.String("error", err.Error()))
-			continue
-		}
-		events = append(events, store.Event{
-			TS:       now,
-			Kind:     store.EventGap,
-			Severity: store.SeverityWarning,
-			Subject:  a.source,
-			Title:    fmt.Sprintf("dropped %s of traffic", minutesText(minutes)),
-			Data:     payload,
-		})
-	}
-	return events
-}
-
-// minutesText returns "1 minute" or "N minutes".
-func minutesText(minutes int) string {
-	if minutes == 1 {
-		return "1 minute"
-	}
-	return fmt.Sprintf("%d minutes", minutes)
 }
 
 // sortMinuteRows orders the flush rows by route and minute.

@@ -22,7 +22,7 @@ Raedar needs these fields, which Traefik includes by default: `time`, `StartUTC`
 
 | Mode | When | How |
 |---|---|---|
-| File | `RAEDAR_ACCESSLOG_PATH` is set | Raedar follows the file like `tail -F`. It detects rotation by inode change (rename-and-create) and by size shrinking (copy-truncate), and finishes reading the old file before switching. The inode and offset are saved with every flush, and reading resumes from them after a restart. If the saved inode no longer exists, reading starts at the end of the current file. |
+| File | `RAEDAR_ACCESSLOG_PATH` is set | Raedar follows the file like `tail -F`. It detects rotation by inode change (rename-and-create) and by size shrinking (copy-truncate), and finishes reading the old file before switching. The inode and offset are saved with every flush, and reading resumes from them after a restart. If the file was rotated while Raedar was stopped, it finds the rotated file by its inode next to the access log (such as `access.log.1`), reads it from the saved offset, then any later rotated files, then the current file from its start. If the rotated file is gone or compressed, reading starts at the beginning of the current file and a gap event records that lines were lost. Only a first start, with no saved position, begins at the end of the file. |
 | Container output | `RAEDAR_ACCESSLOG_PATH` is not set | Raedar follows the Traefik container's output through the Docker logs API with timestamps. It keeps lines that parse as access log entries (they have `DownstreamStatus`) and skips Traefik's own log lines. The timestamp of the last processed line is saved with every flush, and reading resumes after it. |
 
 ### From line to measurement

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"time"
 
@@ -24,28 +25,57 @@ func TruncateLocalHour(t time.Time, location *time.Location) time.Time {
 }
 
 // Rollup recomputes the hourly tables for the last three complete local hours
-// from the minute tables, replacing the rows of those hours. Recomputing more
-// than one hour absorbs late access log lines and restarts.
-func (s *Store) Rollup(ctx context.Context, now time.Time, location *time.Location) error {
+// and for the hours queued in rollup_pending, from the minute tables,
+// replacing the rows of those hours. Recomputing more than one hour absorbs
+// lines that arrive a little late; the queue covers lines that arrive hours
+// late, such as a backlog read after a restart. Queued hours that the minute
+// tables no longer fully cover are dropped from the queue and keep their
+// hourly rows. It returns how many hours it recomputed.
+func (s *Store) Rollup(ctx context.Context, now time.Time, location *time.Location, minuteRetention time.Duration) (int, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("begin rollup: %w", err)
+		return 0, fmt.Errorf("begin rollup: %w", err)
 	}
 	defer func() {
 		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 			s.logger.Warn("roll back rollup", slog.String("error", err.Error()))
 		}
 	}()
-	hour := TruncateLocalHour(now, location)
+	// The queue is emptied before the minutes are read: a flush that commits
+	// later queues its hour again, and one that committed earlier is seen.
+	rows, err := tx.Query(ctx, `delete from rollup_pending returning ts`)
+	if err != nil {
+		return 0, fmt.Errorf("read late hours: %w", err)
+	}
+	queued, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return 0, fmt.Errorf("read late hours: %w", err)
+	}
+	current := TruncateLocalHour(now, location)
+	hours := make(map[time.Time]bool, RollupHours+len(queued))
 	for i := 1; i <= RollupHours; i++ {
-		if err := rollupHour(ctx, tx, hour.Add(-time.Duration(i)*time.Hour)); err != nil {
-			return err
+		hours[current.Add(-time.Duration(i)*time.Hour)] = true
+	}
+	covered := TruncateLocalHour(now.Add(-minuteRetention), location).Add(time.Hour)
+	for _, ts := range queued {
+		if hour := TruncateLocalHour(ts, location); !hour.Before(covered) && hour.Before(current) {
+			hours[hour] = true
+		}
+	}
+	ordered := make([]time.Time, 0, len(hours))
+	for hour := range hours {
+		ordered = append(ordered, hour)
+	}
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Before(ordered[j]) })
+	for _, hour := range ordered {
+		if err := rollupHour(ctx, tx, hour); err != nil {
+			return 0, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit rollup: %w", err)
+		return 0, fmt.Errorf("commit rollup: %w", err)
 	}
-	return nil
+	return len(ordered), nil
 }
 
 // rollupTables are the tables that hold one row per local hour.
@@ -159,4 +189,43 @@ func rollupHour(ctx context.Context, tx pgx.Tx, hour time.Time) error {
 		}
 	}
 	return nil
+}
+
+// QueueUnrolledHours queues every hour with minute data after the newest
+// hourly row, that hour included. The hourly rollup only recomputes the last
+// few hours, so the hour Raedar stopped in, written live and therefore never
+// queued, would otherwise never be rolled up after a longer downtime. Run at
+// startup. Without hourly rows, minute retention bounds the search.
+func (s *Store) QueueUnrolledHours(ctx context.Context, now time.Time, minuteRetention time.Duration) error {
+	_, err := s.pool.Exec(ctx, `
+		with newest as (
+			select coalesce(greatest(
+				(select max(ts) from route_hour), (select max(ts) from slot_hour), (select max(ts) from host_hour),
+				(select max(ts) from disk_hour), (select max(ts) from probe_hour)
+			), $1) as ts
+		)
+		insert into rollup_pending (ts)
+		select distinct date_bin($2::interval, m.ts, timestamptz '2000-01-01 00:00:00+00')
+		from (
+			select ts from route_minute where ts >= (select ts from newest)
+			union all select ts from slot_minute where ts >= (select ts from newest)
+			union all select ts from host_minute where ts >= (select ts from newest)
+			union all select ts from disk_minute where ts >= (select ts from newest)
+			union all select ts from probe_minute where ts >= (select ts from newest)
+		) m
+		on conflict do nothing`, now.Add(-minuteRetention), pendingStep.String())
+	if err != nil {
+		return fmt.Errorf("queue unrolled hours: %w", err)
+	}
+	return nil
+}
+
+// RollupPending reports whether hours wait in the rollup queue, as they do
+// after the access log caught up on old lines.
+func (s *Store) RollupPending(ctx context.Context) (bool, error) {
+	var pending bool
+	if err := s.pool.QueryRow(ctx, `select exists (select 1 from rollup_pending)`).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read the rollup queue: %w", err)
+	}
+	return pending, nil
 }

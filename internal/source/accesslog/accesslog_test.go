@@ -13,6 +13,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/aggregate"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/store"
 )
 
 // testBase is the time the replay test data was recorded at.
@@ -60,12 +61,13 @@ func (m *testModel) seen() []string {
 	return append([]string(nil), m.names...)
 }
 
-// testState keeps the reader position in memory.
+// testState keeps the reader position and the events in memory.
 type testState struct {
 	mu        sync.Mutex
 	position  []byte
 	status    string
 	lastError string
+	events    []store.Event
 }
 
 // SourcePosition returns the saved position.
@@ -83,6 +85,21 @@ func (s *testState) RecordSourceStatus(_ context.Context, _, status, lastError s
 	return nil
 }
 
+// AddEvent records one event.
+func (s *testState) AddEvent(_ context.Context, event store.Event) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, event)
+	return int64(len(s.events)), nil
+}
+
+// recorded returns the recorded events.
+func (s *testState) recorded() []store.Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]store.Event(nil), s.events...)
+}
+
 // statusOf returns the recorded state.
 func (s *testState) statusOf() (string, string) {
 	s.mu.Lock()
@@ -98,10 +115,11 @@ type testCounter struct {
 }
 
 // Add records one measurement.
-func (c *testCounter) Add(measurement aggregate.Measurement) {
+func (c *testCounter) Add(_ context.Context, measurement aggregate.Measurement) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.measurements = append(c.measurements, measurement)
+	return nil
 }
 
 // SetPosition records the reader position.
