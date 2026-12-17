@@ -140,6 +140,18 @@ func TestClassifierSequences(t *testing.T) {
 			},
 		},
 		{
+			name: "a process killed from inside the container is a crash",
+			events: []docker.Event{
+				dockerEvent("exec_create: sh -c kill -9 1", at(0)),
+				dockerEvent("exec_start: sh -c kill -9 1", at(0)),
+				withExitCode(dockerEvent("exec_die", at(0)), 0),
+				withExitCode(dockerEvent("die", at(time.Second)), 137),
+			},
+			flushAt: at(3 * time.Second),
+			flushed: true,
+			want:    []LifecycleEvent{{Kind: "crashed", ExitCode: 137, Time: at(time.Second)}},
+		},
+		{
 			name:    "die before the grace period is not classified",
 			events:  []docker.Event{withExitCode(dockerEvent("die", at(time.Second)), 1)},
 			flushAt: at(time.Second),
@@ -188,5 +200,56 @@ func TestClassifierFlushOrderIsStable(t *testing.T) {
 	}
 	if !reflect.DeepEqual(c.pending, map[string]pendingDie{}) {
 		t.Errorf("pending = %+v, want empty", c.pending)
+	}
+}
+
+func TestDeployTitle(t *testing.T) {
+	tests := []struct {
+		name string
+		data deployData
+		want string
+	}{
+		{
+			name: "new image",
+			data: deployData{Services: []string{"api"}, Changes: []deployChange{{OldImage: "shop/api:1.0", NewImage: "shop/api:2.0"}}},
+			want: "deploy: shop/api:1.0 → shop/api:2.0",
+		},
+		{
+			name: "same tag rebuilt",
+			data: deployData{Services: []string{"api"}, Changes: []deployChange{{
+				OldImage: "shop/api:1.0", NewImage: "shop/api:1.0", OldImageID: "aaaaaaaaaaaa", NewImageID: "bbbbbbbbbbbb",
+			}}},
+			want: "deploy: shop/api:1.0 rebuilt (aaaaaaaaaaaa → bbbbbbbbbbbb)",
+		},
+		{
+			name: "several slots",
+			data: deployData{Services: []string{"api", "web"}, Changes: []deployChange{{}, {}}},
+			want: "deploy: 2 slots (api, web)",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := deployTitle(tt.data); got != tt.want {
+				t.Errorf("deployTitle() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLifecycleTitleNamesTheSignal(t *testing.T) {
+	tests := []struct {
+		event LifecycleEvent
+		want  string
+	}{
+		{LifecycleEvent{Kind: "crashed", ExitCode: 1}, "crashed: exit code 1"},
+		{LifecycleEvent{Kind: "crashed", ExitCode: 137}, "crashed: exit code 137 (SIGKILL)"},
+		{LifecycleEvent{Kind: "crashed", ExitCode: 137, OOMKilled: true}, "crashed: exit code 137 (SIGKILL), out of memory"},
+		{LifecycleEvent{Kind: "crashed", ExitCode: 139}, "crashed: exit code 139 (SIGSEGV)"},
+		{LifecycleEvent{Kind: "health", Health: "unhealthy"}, "health: unhealthy"},
+	}
+	for _, tt := range tests {
+		if got := lifecycleTitle(tt.event); got != tt.want {
+			t.Errorf("lifecycleTitle(%+v) = %q, want %q", tt.event, got, tt.want)
+		}
 	}
 }

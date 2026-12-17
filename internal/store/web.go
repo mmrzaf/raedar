@@ -14,50 +14,76 @@ func (s *Store) Ping(ctx context.Context) error {
 	return nil
 }
 
-// AllEvents returns every event in a time range, newest first.
+// eventColumns are the columns scanEvents reads, in order.
+const eventColumns = `id, ts, kind, severity, app_id, slot_id, route_id, subject, title, data, parent_id`
+
+// AllEvents returns the events in a time range that stand on their own, newest
+// first, each with its steps.
 func (s *Store) AllEvents(ctx context.Context, from, to time.Time) ([]Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		select id, ts, kind, severity, app_id, slot_id, route_id, subject, title, data
-		from events where ts >= $1 and ts < $2 order by ts desc, id desc`, from, to)
+	events, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where ts >= $1 and ts < $2 and parent_id is null order by ts desc, id desc`, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("read events: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
-	var events []Event
-	for rows.Next() {
-		var event Event
-		if err := rows.Scan(&event.ID, &event.TS, &event.Kind, &event.Severity, &event.AppID, &event.SlotID,
-			&event.RouteID, &event.Subject, &event.Title, &event.Data); err != nil {
-			return nil, fmt.Errorf("scan event: %w", err)
+	return s.withSteps(ctx, events)
+}
+
+// LatestEvents returns the newest events that stand on their own, newest
+// first, each with its steps.
+func (s *Store) LatestEvents(ctx context.Context, limit int) ([]Event, error) {
+	events, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where parent_id is null order by ts desc, id desc limit $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.withSteps(ctx, events)
+}
+
+// withSteps fills the steps of events.
+func (s *Store) withSteps(ctx context.Context, events []Event) ([]Event, error) {
+	ids := make([]int64, 0, len(events))
+	for _, event := range events {
+		if event.Kind == EventDeploy || event.Kind == EventRecreated {
+			ids = append(ids, event.ID)
 		}
-		events = append(events, event)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read events: %w", err)
+	if len(ids) == 0 {
+		return events, nil
+	}
+	steps, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where parent_id = any($1) order by ts, id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[int64]int, len(events))
+	for i, event := range events {
+		index[event.ID] = i
+	}
+	for _, step := range steps {
+		parent := &events[index[*step.ParentID]]
+		parent.Steps = append(parent.Steps, step)
 	}
 	return events, nil
 }
 
-// LatestEvents returns the newest events, newest first.
-func (s *Store) LatestEvents(ctx context.Context, limit int) ([]Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		select id, ts, kind, severity, app_id, slot_id, route_id, subject, title, data
-		from events order by ts desc, id desc limit $1`, limit)
+// scanEvents runs a query that selects eventColumns and returns its rows.
+func (s *Store) scanEvents(ctx context.Context, sql string, args ...any) ([]Event, error) {
+	rows, err := s.pool.Query(ctx, sql, args...)
 	if err != nil {
-		return nil, fmt.Errorf("read latest events: %w", err)
+		return nil, fmt.Errorf("read events: %w", err)
 	}
 	defer rows.Close()
 	var events []Event
 	for rows.Next() {
 		var event Event
 		if err := rows.Scan(&event.ID, &event.TS, &event.Kind, &event.Severity, &event.AppID, &event.SlotID,
-			&event.RouteID, &event.Subject, &event.Title, &event.Data); err != nil {
+			&event.RouteID, &event.Subject, &event.Title, &event.Data, &event.ParentID); err != nil {
 			return nil, fmt.Errorf("scan event: %w", err)
 		}
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read latest events: %w", err)
+		return nil, fmt.Errorf("read events: %w", err)
 	}
 	return events, nil
 }

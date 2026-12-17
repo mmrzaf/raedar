@@ -23,22 +23,32 @@ type identity struct {
 	Ignored bool
 	// OneOff reports whether the container was started by docker compose run.
 	OneOff bool
+	// Standalone reports whether the container belongs to no Compose project
+	// and carries no raedar.app label.
+	Standalone bool
+	// Restarts reports whether Docker keeps the container running: its
+	// restart policy is always or unless-stopped.
+	Restarts bool
 }
 
-// identify reads the identity of a container from its name and labels.
-func identify(name string, labels map[string]string) identity {
+// identify reads the identity of a container from its name, labels and
+// restart policy. The policy is empty when it is unknown, as in a Docker event.
+func identify(name string, labels map[string]string, restartPolicy string) identity {
 	id := identity{
-		App:     name,
-		SlotKey: name,
-		Service: name,
-		Replica: 1,
-		Ignored: isTrue(labels[labelIgnore]),
-		OneOff:  isTrue(labels[labelComposeOneOff]),
+		App:      name,
+		SlotKey:  name,
+		Service:  name,
+		Replica:  1,
+		Ignored:  isTrue(labels[labelIgnore]),
+		OneOff:   isTrue(labels[labelComposeOneOff]),
+		Restarts: restartPolicy == "always" || restartPolicy == "unless-stopped",
 	}
 	if app := strings.TrimSpace(labels[labelApp]); app != "" {
 		id.App = app
 	} else if project := strings.TrimSpace(labels[labelComposeProject]); project != "" {
 		id.App = project
+	} else {
+		id.Standalone = true
 	}
 	service := strings.TrimSpace(labels[labelComposeService])
 	number := strings.TrimSpace(labels[labelComposeNumber])
@@ -54,9 +64,12 @@ func identify(name string, labels map[string]string) identity {
 	return id
 }
 
-// Tracked reports whether the container belongs in the model. Containers that
-// are ignored, and one-off containers such as migrations or shells, are not
-// monitored: they get no slot, no samples, no events and no alerts.
+// Tracked reports whether the container belongs in the model: a Compose
+// service, a container labelled raedar.app, or a standalone container that
+// Docker keeps running. Ignored containers, one-off containers such as
+// migrations or shells, and standalone containers that run once, such as
+// build or job containers, are not monitored: they get no app, no samples,
+// no events and no alerts.
 func (i identity) Tracked() bool {
-	return !i.Ignored && !i.OneOff
+	return !i.Ignored && !i.OneOff && (!i.Standalone || i.Restarts)
 }

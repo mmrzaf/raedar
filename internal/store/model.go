@@ -120,6 +120,12 @@ type Event struct {
 	Title string
 	// Data is the event's payload as JSON.
 	Data []byte
+	// ParentID is the deploy this event is a step of, nil for an event that
+	// stands on its own.
+	ParentID *int64
+	// Steps are the events that belong to this one, oldest first. Only the
+	// event lists fill it.
+	Steps []Event
 }
 
 // LoadModel reads the whole persisted model.
@@ -384,11 +390,11 @@ func (s *Store) ArchiveStaleApps(ctx context.Context, cutoff, at time.Time) ([]s
 func (s *Store) AddEvent(ctx context.Context, event Event) (int64, error) {
 	var id int64
 	err := s.pool.QueryRow(ctx, `
-		insert into events (ts, kind, severity, app_id, slot_id, route_id, subject, title, data)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		insert into events (ts, kind, severity, app_id, slot_id, route_id, subject, title, data, parent_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		returning id`,
 		event.TS, event.Kind, event.Severity, event.AppID, event.SlotID, event.RouteID,
-		event.Subject, event.Title, event.Data).Scan(&id)
+		event.Subject, event.Title, event.Data, event.ParentID).Scan(&id)
 	if err != nil {
 		return 0, fmt.Errorf("add %s event: %w", event.Kind, err)
 	}
@@ -413,6 +419,45 @@ func (s *Store) RecentEvent(ctx context.Context, appID int64, kind EventKind, si
 		return nil, fmt.Errorf("read recent %s event: %w", kind, err)
 	}
 	return &event, nil
+}
+
+// stepKinds are the container lifecycle events that a deploy causes.
+var stepKinds = []string{string(EventStopped), string(EventRemoved), string(EventStarted), string(EventHealth)}
+
+// AttachSteps makes the lifecycle events of the deployed slots between from
+// and to steps of the deploy event parentID, except health changes to
+// unhealthy, which stand on their own. A slot the deploy did not touch keeps
+// its events, even inside the window.
+func (s *Store) AttachSteps(ctx context.Context, parentID int64, slotIDs []int64, from, to time.Time) error {
+	_, err := s.pool.Exec(ctx, `
+		update events set parent_id = $1
+		where slot_id = any($2) and ts >= $3 and ts <= $4 and kind = any($5) and parent_id is null and id <> $1
+		  and not (kind = 'health' and data->>'health' = 'unhealthy')`,
+		parentID, slotIDs, from, to, stepKinds)
+	if err != nil {
+		return fmt.Errorf("attach steps to event %d: %w", parentID, err)
+	}
+	return nil
+}
+
+// DeployAround returns the ID of the deploy or recreated event of a slot
+// between from and to that is nearest to at, nil when there is none. A deploy
+// covers the slot it was recorded for and every slot in its changes.
+func (s *Store) DeployAround(ctx context.Context, appID, slotID int64, at, from, to time.Time) (*int64, error) {
+	var id int64
+	err := s.pool.QueryRow(ctx, `
+		select id from events
+		where app_id = $1 and kind in ('deploy', 'recreated') and ts >= $2 and ts <= $3
+		  and (slot_id = $5 or data->'changes' @> jsonb_build_array(jsonb_build_object('slot_id', $5::bigint)))
+		order by abs(extract(epoch from ts - $4)), id desc
+		limit 1`, appID, from, to, at, slotID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find the deploy around %s: %w", at.Format(time.RFC3339), err)
+	}
+	return &id, nil
 }
 
 // UpdateEvent replaces the title and payload of one event.

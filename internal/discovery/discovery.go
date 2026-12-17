@@ -34,6 +34,12 @@ const (
 	// deployMergeWindow is how long deploys of one app are merged into a
 	// single event.
 	deployMergeWindow = 2 * time.Minute
+	// stepsBefore and stepsAfter bound the container lifecycle events around
+	// a deploy that count as its steps: the old container stops shortly
+	// before the new one is created, and the new one reports healthy after
+	// its start period.
+	stepsBefore = 2 * time.Minute
+	stepsAfter  = 5 * time.Minute
 	// appArchiveAfter is how long an app without containers stays active.
 	appArchiveAfter = 7 * 24 * time.Hour
 	// eventBuffer is how many daemon events wait to be processed.
@@ -452,8 +458,10 @@ func (d *Discoverer) recordChanges(ctx context.Context, latest map[int64]store.C
 
 // deployChange is one slot's image change in a deploy event.
 type deployChange struct {
-	// Slot is the slot key.
-	Slot string `json:"slot"`
+	// Slot is the slot key and SlotID its ID; the ID is 0 before the slot
+	// was stored.
+	Slot   string `json:"slot"`
+	SlotID int64  `json:"slot_id,omitempty"`
 	// Service is the Compose service name.
 	Service string `json:"service"`
 	// OldImage and NewImage are the image references before and after.
@@ -472,11 +480,23 @@ type deployData struct {
 	Changes []deployChange `json:"changes"`
 }
 
+// slotIDs returns the stored slots the deploy changed.
+func (data deployData) slotIDs() []int64 {
+	ids := make([]int64, 0, len(data.Changes))
+	for _, change := range data.Changes {
+		if change.SlotID > 0 {
+			ids = append(ids, change.SlotID)
+		}
+	}
+	return ids
+}
+
 // recordDeploy records a deploy, merging deploys of the same app within
 // deployMergeWindow into one event.
 func (d *Discoverer) recordDeploy(ctx context.Context, app *App, slot *Slot, old *Container, container *Container, now time.Time) error {
 	change := deployChange{
 		Slot:       slot.Key,
+		SlotID:     slot.ID,
 		Service:    slot.Service,
 		OldImage:   old.ImageRef,
 		NewImage:   container.ImageRef,
@@ -499,7 +519,10 @@ func (d *Discoverer) recordDeploy(ctx context.Context, app *App, slot *Slot, old
 			}
 			merged.Services = appendUnique(merged.Services, change.Service)
 			merged.Changes = append(merged.Changes, change)
-			return d.updateEvent(ctx, recent.ID, deployTitle(merged), merged)
+			if err := d.updateEvent(ctx, recent.ID, deployTitle(merged), merged); err != nil {
+				return err
+			}
+			return d.store.AttachSteps(ctx, recent.ID, merged.slotIDs(), recent.TS.Add(-stepsBefore), at.Add(stepsAfter))
 		}
 	}
 	appID := app.ID
@@ -522,8 +545,14 @@ func (d *Discoverer) recordDeploy(ctx context.Context, app *App, slot *Slot, old
 		return fmt.Errorf("encode deploy event: %w", err)
 	}
 	event.Data = data
-	if _, err := d.store.AddEvent(ctx, event); err != nil {
+	id, err := d.store.AddEvent(ctx, event)
+	if err != nil {
 		return err
+	}
+	if slotID > 0 {
+		if err := d.store.AttachSteps(ctx, id, []int64{slotID}, at.Add(-stepsBefore), at.Add(stepsAfter)); err != nil {
+			return err
+		}
 	}
 	d.logger.Info("deploy", slog.String("app", app.Name), slog.String("slot", slot.Key),
 		slog.String("image", container.ImageRef))
@@ -571,12 +600,17 @@ func (d *Discoverer) updateEvent(ctx context.Context, id int64, title string, pa
 	return d.store.UpdateEvent(ctx, id, title, data)
 }
 
-// deployTitle returns the title of a deploy event.
+// deployTitle returns the title of a deploy event. A rebuilt image under an
+// unchanged reference is told apart by its image IDs.
 func deployTitle(data deployData) string {
 	if len(data.Changes) == 1 {
-		return fmt.Sprintf("deploy: %s → %s", data.Changes[0].OldImage, data.Changes[0].NewImage)
+		change := data.Changes[0]
+		if change.OldImage == change.NewImage {
+			return fmt.Sprintf("deploy: %s rebuilt (%s → %s)", change.NewImage, change.OldImageID, change.NewImageID)
+		}
+		return fmt.Sprintf("deploy: %s → %s", change.OldImage, change.NewImage)
 	}
-	return fmt.Sprintf("deploy: %d slots", len(data.Changes))
+	return fmt.Sprintf("deploy: %d slots (%s)", len(data.Changes), strings.Join(data.Services, ", "))
 }
 
 // recordRecreated records that a slot's container was recreated from the same
@@ -608,8 +642,14 @@ func (d *Discoverer) recordRecreated(ctx context.Context, app *App, slot *Slot, 
 	if slot.ID > 0 {
 		event.SlotID = &slot.ID
 	}
-	if _, err := d.store.AddEvent(ctx, event); err != nil {
+	id, err := d.store.AddEvent(ctx, event)
+	if err != nil {
 		return err
+	}
+	if slot.ID > 0 {
+		if err := d.store.AttachSteps(ctx, id, []int64{slot.ID}, at.Add(-stepsBefore), at.Add(stepsAfter)); err != nil {
+			return err
+		}
 	}
 	d.logger.Info("recreated", slog.String("app", app.Name), slog.String("slot", slot.Key))
 	return nil
@@ -697,7 +737,7 @@ func (d *Discoverer) lifecycleTarget(lifecycle LifecycleEvent) (*App, *Slot, boo
 	if container, ok := model.Containers[lifecycle.ContainerID]; ok {
 		return container.App, container.Slot, container.Slot != nil
 	}
-	id := identify(lifecycle.Name, lifecycle.Labels)
+	id := identify(lifecycle.Name, lifecycle.Labels, "")
 	if !id.Tracked() {
 		return nil, nil, false
 	}
@@ -751,19 +791,54 @@ func (d *Discoverer) recordLifecycle(ctx context.Context, lifecycle LifecycleEve
 		return
 	}
 	event.Data = data
+	if app.ID > 0 && slot.ID > 0 && isStep(lifecycle) {
+		parent, err := d.store.DeployAround(ctx, app.ID, slot.ID, lifecycle.Time, lifecycle.Time.Add(-stepsAfter), lifecycle.Time.Add(stepsBefore))
+		if err != nil {
+			d.logger.Warn("find the deploy of a container event", slog.String("error", err.Error()))
+		}
+		event.ParentID = parent
+	}
 	if _, err := d.store.AddEvent(ctx, event); err != nil {
 		d.logger.Warn("record container event", slog.String("kind", string(lifecycle.Kind)), slog.String("error", err.Error()))
 	}
+}
+
+// isStep reports whether a lifecycle event is an expected part of a deploy:
+// containers stopping, being removed, starting and reporting health, but not
+// crashing or turning unhealthy.
+func isStep(lifecycle LifecycleEvent) bool {
+	switch lifecycle.Kind {
+	case store.EventStopped, store.EventRemoved, store.EventStarted:
+		return true
+	case store.EventHealth:
+		return lifecycle.Health != "unhealthy"
+	}
+	return false
+}
+
+// exitSignals names the exit codes of a process ended by a signal, 128 plus
+// the signal number, for the signals that end containers in practice.
+var exitSignals = map[int]string{
+	128 + 1:  "SIGHUP",
+	128 + 2:  "SIGINT",
+	128 + 6:  "SIGABRT",
+	128 + 9:  "SIGKILL",
+	128 + 11: "SIGSEGV",
+	128 + 15: "SIGTERM",
 }
 
 // lifecycleTitle returns the one-line title of a lifecycle event.
 func lifecycleTitle(lifecycle LifecycleEvent) string {
 	switch lifecycle.Kind {
 	case store.EventCrashed:
-		if lifecycle.OOMKilled {
-			return fmt.Sprintf("crashed: exit code %d, out of memory", lifecycle.ExitCode)
+		code := fmt.Sprintf("exit code %d", lifecycle.ExitCode)
+		if signal, ok := exitSignals[lifecycle.ExitCode]; ok {
+			code += " (" + signal + ")"
 		}
-		return fmt.Sprintf("crashed: exit code %d", lifecycle.ExitCode)
+		if lifecycle.OOMKilled {
+			return "crashed: " + code + ", out of memory"
+		}
+		return "crashed: " + code
 	case store.EventHealth:
 		return "health: " + lifecycle.Health
 	default:

@@ -10,7 +10,7 @@ Each container belongs to exactly one app. The app name is the first match of:
 2. the `com.docker.compose.project` label
 3. the container name, for standalone containers
 
-Two kinds of containers are not tracked at all: containers with `raedar.ignore=true`, and one-off containers started by `docker compose run` (`com.docker.compose.oneoff=True`), such as migrations and shells. They have no app, slot, samples, routes, events or alerts. An app whose containers are all untracked does not exist. An app that has had no containers for 7 days is archived: it disappears from the overview and its history stays until retention removes it. If it gets containers again, it reappears with its history.
+Raedar tracks Compose services, containers labelled `raedar.app`, and standalone containers that Docker keeps running (restart policy `always` or `unless-stopped`). It does not track containers with `raedar.ignore=true`, one-off containers started by `docker compose run` (`com.docker.compose.oneoff=True`) such as migrations and shells, or standalone containers that run once, such as a `docker run` by hand or the build and job containers of deploy tools. Untracked containers have no app, slot, samples, routes, events or alerts. An app whose containers are all untracked does not exist. An app that has had no containers for 7 days is archived: it disappears from the screen and its history stays until retention removes it. If it gets containers again, it reappears with its history.
 
 ## Slots
 
@@ -30,13 +30,15 @@ When a new container appears in a slot, Raedar compares its image ID with the im
 
 Deploys of several slots in the same app within 2 minutes are merged into one deploy event that lists the services involved. Deploy events appear as markers on every chart of the app and are mentioned in alert messages for incidents that start within 30 minutes after them.
 
+The lifecycle events of a deployed slot from 2 minutes before its deploy to 5 minutes after it (the old container stopped and removed, the new one started and becoming healthy) are the deploy's steps: they are stored with the deploy as their parent and shown folded under it. A crash, an out-of-memory kill or an unhealthy check is never a step.
+
 ## Container lifecycle events
 
 Raedar follows the Docker event stream for containers (`create`, `start`, `kill`, `die`, `stop`, `destroy`, `oom`, `health_status`, `restart`, `rename`). From it, it derives the events below for tracked containers. A container is placed in its app and slot by its labels, so a container that was created after the last resync is attributed correctly. Events of containers outside the model, such as short-lived containers of build or deploy tools, are dropped.
 
 | Event | Meaning |
 |---|---|
-| `crashed` | The container exited on its own with a non-zero exit code. Includes the exit code and whether it was killed for running out of memory. |
+| `crashed` | The container exited on its own with a non-zero exit code. Includes the exit code, the signal it means (`137` is `SIGKILL`, `143` is `SIGTERM`), and whether it was killed for running out of memory. |
 | `stopped` | The container was stopped on purpose (`kill`/`stop` before `die`). |
 | `started` | The container started, either the first time or after a restart. A restart is recorded once. |
 | `health` | The health status changed (`starting`, `healthy`, `unhealthy`). |
@@ -108,7 +110,7 @@ All labels are optional.
 | `raedar.latency.ignore=/ws,/events` | any container of an app | Path prefixes excluded from latency for the app's routes, for WebSockets, server-sent events and long downloads. |
 | `raedar.errors.min_rate=5%` | any container of an app | Overrides `RAEDAR_ERRORS_MIN_RATE` for the app's routes. |
 | `raedar.slow.min_p95=800ms` | any container of an app | Overrides `RAEDAR_SLOW_MIN_P95` for the app's routes. |
-| `raedar.group=<name>` | any container of an app | Put the app in a logical group (a subsystem of several Compose projects). The Compare page can select a whole group. Optional; any set of apps can be compared without it. |
+| `raedar.group=<name>` | any container of an app | Put the app in a logical group (a subsystem of several Compose projects). An app's Compare view shows its group by default. Optional; any set of apps can be compared without it. |
 | `raedar.probe=false` | any container of an app | No active availability checks for the app (see [data-sources.md](data-sources.md#active-checks)). |
 | `raedar.probe.path=/healthz` | any container of an app | Path the active check requests instead of `/`. |
 | `raedar.probe.expect=200-299` | any container of an app | Status codes that count as healthy for the active check, for example `200`, `200-299` or `200,401`. |
