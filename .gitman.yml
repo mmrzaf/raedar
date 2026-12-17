@@ -128,5 +128,16 @@ steps:
     when: production
     run: |
       set -eu
-      docker exec raedar raedar healthcheck
-      docker exec raedar raedar check
+      # Compose names the container raedar-raedar-1 (project-service-index), not
+      # "raedar". Resolve the service by its Compose labels so the check does
+      # not depend on the generated container name.
+      container="$(docker ps -q \
+        --filter label=com.docker.compose.project=raedar \
+        --filter label=com.docker.compose.service=raedar)"
+      count="$(printf '%s\n' "$container" | grep -c . || true)"
+      [ "$count" = "1" ] || {
+        echo "expected one running raedar container, found $count" >&2
+        exit 1
+      }
+      docker exec "$container" raedar healthcheck
+      docker exec "$container" raedar check
