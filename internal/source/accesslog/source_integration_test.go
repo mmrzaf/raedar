@@ -61,7 +61,7 @@ func TestSourceFeedsTheDatabase(t *testing.T) {
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	discoverer := discovery.New("unix:///var/run/docker.sock", "", "", st, logger, clock.System())
-	aggregator := aggregate.New(st, SourceName, logger, clock.System())
+	aggregator := aggregate.New(st, SourceName, logger, clock.System(), 100*365*24*time.Hour) // the sample log is older than any real retention
 	source := New(Options{Path: path}, discoverer, st, aggregator, logger, clock.System())
 	source.pollEvery = time.Millisecond
 	go func() { source.Run(ctx) }()

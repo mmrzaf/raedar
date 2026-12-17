@@ -112,7 +112,7 @@ func TestDigestSummarizesThePreviousDay(t *testing.T) {
 	}}}); err != nil {
 		t.Fatalf("FlushBuckets() error = %v", err)
 	}
-	if err := st.Rollup(ctx, clock.now, time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, clock.now, time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	// A deploy and a failed unit.

@@ -108,3 +108,41 @@ func TestTelegramMessageDeliveriesKeyedByChat(t *testing.T) {
 		t.Fatalf("deliveries of an unknown chat = %+v, %v; want none", got, err)
 	}
 }
+
+func TestResolvedIncidentsListsTheWindowNewestFirst(t *testing.T) {
+	st := newMigratedStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	insert := func(rule string, opened time.Time, resolved bool) int64 {
+		id, err := st.InsertIncident(ctx, Incident{Rule: rule, Subject: "shop@docker", Severity: SeverityWarning,
+			OpenedAt: opened, Summary: rule, Details: []byte(`{}`)})
+		if err != nil {
+			t.Fatalf("InsertIncident: %v", err)
+		}
+		if resolved {
+			if err := st.ResolveIncident(ctx, id, opened.Add(time.Minute)); err != nil {
+				t.Fatalf("ResolveIncident: %v", err)
+			}
+		}
+		return id
+	}
+	insert("route.down", now.Add(-time.Hour), false) // still open
+	recent := insert("route.errors", now.Add(-time.Hour), true)
+	older := insert("route.slow", now.Add(-2*time.Hour), true)
+	insert("container.crashed", now.Add(-60*24*time.Hour), true) // resolved before the window
+
+	history, err := st.ResolvedIncidents(ctx, now.Add(-30*24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("ResolvedIncidents: %v", err)
+	}
+	var ids []int64
+	for _, incident := range history {
+		ids = append(ids, incident.ID)
+	}
+	if want := []int64{recent, older}; len(ids) != 2 || ids[0] != want[0] || ids[1] != want[1] {
+		t.Errorf("resolved = %v, want %v: the resolved ones in the window, newest first", ids, want)
+	}
+	if limited, err := st.ResolvedIncidents(ctx, now.Add(-30*24*time.Hour), 1); err != nil || len(limited) != 1 {
+		t.Errorf("limited = %d rows, %v; want 1", len(limited), err)
+	}
+}

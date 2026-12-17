@@ -34,13 +34,12 @@ type Event struct {
 	Attributes map[string]string
 }
 
-// event is one event as the daemon writes it.
+// event is one event as the daemon writes it. The container is read from
+// Actor, present since API 1.22: newer daemons leave out the top-level id,
+// status and from fields (API 1.57 has none of them).
 type event struct {
-	Status   string `json:"status"`
 	Action   string `json:"Action"`
 	Type     string `json:"Type"`
-	ID       string `json:"id"`
-	From     string `json:"from"`
 	Time     int64  `json:"time"`
 	TimeNano int64  `json:"timeNano"`
 	Actor    struct {
@@ -52,17 +51,10 @@ type event struct {
 // convert turns one daemon event into an Event.
 func (e event) convert() Event {
 	action := e.Action
-	if action == "" {
-		action = e.Status
-	}
 	health := ""
 	if rest, ok := strings.CutPrefix(action, "health_status:"); ok {
 		health = strings.TrimSpace(rest)
 		action = "health_status"
-	}
-	image := e.From
-	if image == "" {
-		image = e.Actor.Attributes["image"]
 	}
 	exitCode := -1
 	if raw, ok := e.Actor.Attributes["exitCode"]; ok {
@@ -76,9 +68,9 @@ func (e event) convert() Event {
 	}
 	return Event{
 		Action:     action,
-		ID:         e.ID,
+		ID:         e.Actor.ID,
 		Name:       e.Actor.Attributes["name"],
-		Image:      image,
+		Image:      e.Actor.Attributes["image"],
 		ExitCode:   exitCode,
 		Health:     health,
 		Time:       when,

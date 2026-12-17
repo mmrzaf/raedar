@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -148,7 +149,7 @@ func TestMigrateAppliesToEmptyDatabase(t *testing.T) {
 	}
 	wantTables := []string{
 		"apps", "baselines", "certs", "containers", "deliveries", "disk_hour", "disk_minute",
-		"docker_disk", "events", "host_hour", "host_minute", "incidents", "pages", "path_window", "peers", "probe_hour", "probe_minute", "probe_state",
+		"docker_disk", "events", "host_hour", "host_minute", "incidents", "pages", "path_window", "peers", "probe_hour", "probe_minute", "probe_state", "rollup_pending",
 		"route_hour", "route_minute", "routes", "schema_migrations", "silences",
 		"slot_hour", "slot_minute", "slots", "source_state", "telegram_inbox", "units",
 	}
@@ -451,24 +452,25 @@ func TestAppStatsAcrossApps(t *testing.T) {
 	if len(stats) != 2 || stats[shopApp].Requests != 30 || stats[shopApp].S5xx != 3 || stats[blogApp].Requests != 5 {
 		t.Errorf("stats = %+v, want 30 requests for shop, 5 for blog", stats)
 	}
-	for _, hour := range []struct {
-		route int64
-		at    time.Time
-		count int64
-	}{{shop, base, 7}, {shop, base.Add(time.Hour), 8}, {blog, base, 1}} {
-		if _, err := st.pool.Exec(ctx, `insert into route_hour (route_id, ts, requests) values ($1, $2, $3)`, hour.route, hour.at, hour.count); err != nil {
-			t.Fatalf("insert route_hour: %v", err)
-		}
-	}
-	hourly, err := st.AppHourlyRequests(ctx, base)
+	hourly, err := st.AppHourlyRequests(ctx, base, time.UTC)
 	if err != nil {
 		t.Fatalf("AppHourlyRequests() error = %v", err)
 	}
-	if hourly[shopApp][base] != 7 || hourly[shopApp][base.Add(time.Hour)] != 8 || hourly[blogApp][base] != 1 {
-		t.Errorf("hourly = %v, want the seeded hours per app", hourly)
+	if hourly[shopApp][base] != 30 || hourly[shopApp][base.Add(3*time.Hour)] != 99 || hourly[blogApp][base] != 5 {
+		t.Errorf("hourly = %v, want the minutes summed per app and hour", hourly)
 	}
-	if _, ok := hourly[shopApp][base.Add(-time.Hour)]; ok {
-		t.Error("an hour before from was returned")
+	// Hours follow the local zone: 10:00 UTC is 13:30 in Tehran, inside the
+	// local hour that starts at 09:30 UTC.
+	tehran, err := time.LoadLocation("Asia/Tehran")
+	if err != nil {
+		t.Fatalf("load zone: %v", err)
+	}
+	local, err := st.AppHourlyRequests(ctx, base.Add(-time.Hour), tehran)
+	if err != nil {
+		t.Fatalf("AppHourlyRequests() error = %v", err)
+	}
+	if got := local[shopApp][base.Add(-30*time.Minute)]; got != 30 {
+		t.Errorf("local hour = %v, want 30 requests in the hour starting 09:30 UTC", local[shopApp])
 	}
 }
 
@@ -545,5 +547,127 @@ func TestConnectionsDisableJIT(t *testing.T) {
 	}
 	if jit != "off" {
 		t.Errorf("jit = %q, want off", jit)
+	}
+}
+
+func TestDeployStepsNestUnderTheirDeploy(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	var shop int64
+	if err := st.pool.QueryRow(ctx,
+		`insert into apps (name, first_seen, last_seen) values ('shop', now(), now()) returning id`).Scan(&shop); err != nil {
+		t.Fatalf("insert app: %v", err)
+	}
+	var api, worker int64
+	for _, slot := range []struct {
+		key string
+		id  *int64
+	}{{"api #1", &api}, {"worker #1", &worker}} {
+		if err := st.pool.QueryRow(ctx, `insert into slots (app_id, key, service, replica, first_seen, last_seen)
+			values ($1, $2, 'svc', 1, now(), now()) returning id`, shop, slot.key).Scan(slot.id); err != nil {
+			t.Fatalf("insert slot: %v", err)
+		}
+	}
+	base := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	addTo := func(slot int64, kind EventKind, at time.Time, data string, parent *int64) int64 {
+		t.Helper()
+		id, err := st.AddEvent(ctx, Event{TS: at, Kind: kind, Severity: SeverityInfo, AppID: &shop, SlotID: &slot, Subject: "api #1",
+			Title: string(kind), Data: []byte(data), ParentID: parent})
+		if err != nil {
+			t.Fatalf("AddEvent() error = %v", err)
+		}
+		return id
+	}
+	add := func(kind EventKind, at time.Time, data string, parent *int64) int64 {
+		return addTo(api, kind, at, data, parent)
+	}
+	// Before the deploy is recorded: the old container stops and the new one
+	// starts. A crash and an unhealthy report are never steps, and neither is
+	// a stop of a slot the deploy did not touch.
+	add(EventStopped, base.Add(-time.Minute), `{}`, nil)
+	add(EventStarted, base.Add(10*time.Second), `{}`, nil)
+	add(EventCrashed, base.Add(20*time.Second), `{}`, nil)
+	add(EventHealth, base.Add(30*time.Second), `{"health":"unhealthy"}`, nil)
+	add(EventStopped, base.Add(-time.Hour), `{}`, nil)
+	addTo(worker, EventStopped, base.Add(40*time.Second), `{}`, nil)
+	deploy := add(EventDeploy, base, `{"changes":[{"slot":"api #1","slot_id":`+strconv.FormatInt(api, 10)+`}]}`, nil)
+	if err := st.AttachSteps(ctx, deploy, []int64{api}, base.Add(-2*time.Minute), base.Add(5*time.Minute)); err != nil {
+		t.Fatalf("AttachSteps() error = %v", err)
+	}
+	// After the deploy is recorded: the new container reports healthy, and
+	// the untouched slot has no deploy around it.
+	healthyAt := base.Add(90 * time.Second)
+	parent, err := st.DeployAround(ctx, shop, api, healthyAt, healthyAt.Add(-5*time.Minute), healthyAt.Add(2*time.Minute))
+	if err != nil {
+		t.Fatalf("DeployAround() error = %v", err)
+	}
+	if parent == nil || *parent != deploy {
+		t.Fatalf("DeployAround() = %v, want the deploy %d", parent, deploy)
+	}
+	add(EventHealth, healthyAt, `{"health":"healthy"}`, parent)
+	if other, err := st.DeployAround(ctx, shop, worker, healthyAt, healthyAt.Add(-5*time.Minute), healthyAt.Add(2*time.Minute)); err != nil || other != nil {
+		t.Errorf("DeployAround(worker) = %v, %v; want none, the deploy did not touch the slot", other, err)
+	}
+
+	events, err := st.AllEvents(ctx, base.Add(-2*time.Hour), base.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("AllEvents() error = %v", err)
+	}
+	var kinds []EventKind
+	for _, event := range events {
+		kinds = append(kinds, event.Kind)
+	}
+	if want := []EventKind{EventStopped, EventHealth, EventCrashed, EventDeploy, EventStopped}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("top-level kinds = %v, want %v", kinds, want)
+	}
+	var steps []EventKind
+	for _, step := range events[3].Steps {
+		steps = append(steps, step.Kind)
+	}
+	if want := []EventKind{EventStopped, EventStarted, EventHealth}; !reflect.DeepEqual(steps, want) {
+		t.Errorf("deploy steps = %v, want %v", steps, want)
+	}
+	latest, err := st.LatestEvents(ctx, 10)
+	if err != nil {
+		t.Fatalf("LatestEvents() error = %v", err)
+	}
+	if len(latest) != 5 || len(latest[3].Steps) != 3 {
+		t.Errorf("latest = %d events, deploy steps %d, want 5 and 3", len(latest), len(latest[3].Steps))
+	}
+}
+
+func TestRoutePathStatsSumsAPatternAcrossRoutes(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	api := insertRoute(t, st, "shop-api@docker")
+	web := insertRoute(t, st, "shop-web@docker")
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	window := func(route int64, pattern string, requests, s5xx int64) PathWindow {
+		latency := make([]int32, Buckets)
+		latency[3] = int32(requests)
+		return PathWindow{RouteID: route, TS: base, Method: "GET", Pattern: pattern, Requests: requests, S5xx: s5xx, Latency: latency}
+	}
+	if err := st.FlushBuckets(ctx, Flush{Windows: []PathWindow{
+		window(api, "(not found)", 4, 0), window(web, "(not found)", 6, 1), window(web, "/cart", 9, 0),
+	}}); err != nil {
+		t.Fatalf("FlushBuckets() error = %v", err)
+	}
+	stats, err := st.RoutePathStats(ctx, []int64{api, web}, base, base.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("RoutePathStats() error = %v", err)
+	}
+	byPattern := make(map[string]RoutePathStat)
+	for _, stat := range stats {
+		byPattern[stat.Pattern] = stat
+	}
+	notFound := byPattern["(not found)"]
+	if len(stats) != 2 || notFound.Requests != 10 || notFound.S5xx != 1 || notFound.Latency[3] != 10 {
+		t.Errorf("stats = %+v, want (not found) summed across both routes and /cart on its own", stats)
 	}
 }

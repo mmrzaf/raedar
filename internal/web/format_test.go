@@ -43,8 +43,10 @@ func TestLatencyScaling(t *testing.T) {
 }
 
 func TestCPUAndRateText(t *testing.T) {
-	if got := cpuText(486); got != "0.49 cores" {
-		t.Errorf("cpuText(486) = %q, want 0.49 cores", got)
+	for millicores, want := range map[float64]string{0: "0 cores", 4: "<0.01 cores", 42: "0.042 cores", 486: "0.49 cores", 1000: "1.00 cores"} {
+		if got := cpuText(millicores); got != want {
+			t.Errorf("cpuText(%v) = %q, want %q", millicores, got, want)
+		}
 	}
 	if got := cpuText(2500); got != "2.50 cores" {
 		t.Errorf("cpuText(2500) = %q, want 2.50 cores", got)
@@ -127,6 +129,7 @@ func TestSummarize(t *testing.T) {
 		name      string
 		incidents []incidentView
 		apps      []appView
+		down      []sourceView
 		want      appHealth
 		title     string
 	}{
@@ -135,14 +138,39 @@ func TestSummarize(t *testing.T) {
 			apps: []appView{ok}, want: healthCritical, title: "1 critical incident open"},
 		{name: "warnings", incidents: []incidentView{{Severity: store.SeverityWarning}, {Severity: store.SeverityWarning}},
 			apps: []appView{ok}, want: healthWarning, title: "2 incidents open"},
-		{name: "an app with a problem and no incident", apps: []appView{ok, {Status: healthWarning}}, want: healthWarning, title: "An app needs attention"},
+		{name: "an app with a problem and no incident", apps: []appView{ok, {Name: "shop", Status: healthWarning}}, want: healthWarning, title: "shop needs attention"},
+		{name: "several apps with problems", apps: []appView{{Name: "shop", Status: healthWarning}, ok, {Name: "blog", Status: healthWarning}},
+			want: healthWarning, title: "2 apps need attention: shop, blog"},
+		{name: "a source down and nothing else", apps: []appView{ok}, down: []sourceView{{Label: "Certificate checks", Status: "unavailable"}},
+			want: healthWarning, title: "Certificate checks unavailable"},
+		{name: "an incident outranks a source", incidents: []incidentView{{Severity: store.SeverityWarning}}, apps: []appView{ok},
+			down: []sourceView{{Label: "Probes", Status: "degraded"}}, want: healthWarning, title: "1 incident open"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := summarize(tt.incidents, tt.apps)
+			got := summarize(tt.incidents, tt.apps, tt.down)
 			if got.State != tt.want || got.Title != tt.title {
 				t.Errorf("summarize() = %+v, want %q %q", got, tt.want, tt.title)
 			}
 		})
+	}
+}
+
+func TestDisplayTitle(t *testing.T) {
+	tests := []struct {
+		kind  store.EventKind
+		title string
+		want  string
+	}{
+		{store.EventStarted, "started", ""},
+		{store.EventHealth, "health: healthy", "healthy"},
+		{store.EventDeploy, "deploy: shop:1 → shop:2", "shop:1 → shop:2"},
+		{store.EventCrashed, "crashed: exit code 1", "exit code 1"},
+		{store.EventGap, "access log lines lost", "access log lines lost"},
+	}
+	for _, tt := range tests {
+		if got := displayTitle(tt.kind, tt.title); got != tt.want {
+			t.Errorf("displayTitle(%q, %q) = %q, want %q", tt.kind, tt.title, got, tt.want)
+		}
 	}
 }

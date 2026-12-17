@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"time"
@@ -67,83 +68,77 @@ func (s *Server) pathsAPI(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	model := s.model.Model()
-	var routeIDs []int64
+	var routes []*discovery.Route
 	if routeName := query.Get("route"); routeName != "" {
 		route, ok := model.Routes[routeName]
 		if !ok {
 			http.NotFound(w, request)
 			return
 		}
-		routeIDs = []int64{route.ID}
+		routes = []*discovery.Route{route}
 	} else {
 		app, ok := model.Apps[query.Get("app")]
 		if !ok {
 			http.NotFound(w, request)
 			return
 		}
-		for _, route := range app.Routes {
-			routeIDs = append(routeIDs, route.ID)
-		}
+		routes = appRoutes(app)
 	}
-	stats, err := s.store.RoutePathStats(request.Context(), routeIDs, timeRange.From, timeRange.To)
+	paths, err := s.paths(request.Context(), routes, timeRange.From, timeRange.To)
 	if err != nil {
 		http.Error(w, "cannot read the paths", http.StatusInternalServerError)
 		return
 	}
-	type entry struct {
-		Method   string  `json:"method"`
-		Pattern  string  `json:"pattern"`
-		Requests int64   `json:"requests"`
-		S4xx     int64   `json:"s4xx"`
-		S5xx     int64   `json:"s5xx"`
-		P50      latency `json:"p50"`
-		P95      latency `json:"p95"`
-	}
-	entries := make([]entry, 0, len(stats))
-	for _, stat := range stats {
-		entries = append(entries, entry{Method: stat.Method, Pattern: stat.Pattern, Requests: stat.Requests,
-			S4xx: stat.S4xx, S5xx: stat.S5xx, P50: percentileOf(&stat.Latency, 50), P95: percentileOf(&stat.Latency, 95)})
-	}
-	sort.Slice(entries, func(i, j int) bool {
-		if entries[i].S5xx != entries[j].S5xx {
-			return entries[i].S5xx > entries[j].S5xx
-		}
-		return entries[i].P95.MS > entries[j].P95.MS
-	})
-	writeJSON(w, map[string]any{"paths": entries})
+	writeJSON(w, map[string]any{"paths": paths})
 }
 
-// pathView is one row of the paths table.
+// pathView is one row of the paths table and of the paths API.
 type pathView struct {
-	Method   string
-	Pattern  string
-	Requests int64
-	S4xx     float64
-	S5xx     float64
-	P50      latency
-	P95      latency
+	Method   string  `json:"method"`
+	Pattern  string  `json:"pattern"`
+	Requests int64   `json:"requests"`
+	S4xx     int64   `json:"s4xx"`
+	S5xx     int64   `json:"s5xx"`
+	P50      latency `json:"p50"`
+	P95      latency `json:"p95"`
 }
 
-// pathsFor returns the path rows of an app.
-func (s *Server) pathsFor(request *http.Request, app *discovery.App) ([]pathView, error) {
-	timeRange := s.rangeFromQuery(request)
-	var routeIDs []int64
-	for _, route := range app.Routes {
+// paths returns the path statistics of routes between from and to: the
+// patterns with server errors first, most errors first, then the busiest.
+func (s *Server) paths(ctx context.Context, routes []*discovery.Route, from, to time.Time) ([]pathView, error) {
+	routeIDs := make([]int64, 0, len(routes))
+	for _, route := range routes {
 		routeIDs = append(routeIDs, route.ID)
 	}
-	stats, err := s.store.RoutePathStats(request.Context(), routeIDs, timeRange.From, timeRange.To)
+	stats, err := s.store.RoutePathStats(ctx, routeIDs, from, to)
 	if err != nil {
 		return nil, err
 	}
-	var views []pathView
+	views := make([]pathView, 0, len(stats))
 	for _, stat := range stats {
-		view := pathView{Method: stat.Method, Pattern: stat.Pattern, Requests: stat.Requests,
-			P50: percentileOf(&stat.Latency, 50), P95: percentileOf(&stat.Latency, 95)}
-		if stat.Requests > 0 {
-			view.S4xx = 100 * float64(stat.S4xx) / float64(stat.Requests)
-			view.S5xx = 100 * float64(stat.S5xx) / float64(stat.Requests)
-		}
-		views = append(views, view)
+		views = append(views, pathView{Method: stat.Method, Pattern: stat.Pattern, Requests: stat.Requests,
+			S4xx: stat.S4xx, S5xx: stat.S5xx, P50: percentileOf(&stat.Latency, 50), P95: percentileOf(&stat.Latency, 95)})
 	}
+	sort.SliceStable(views, func(i, j int) bool {
+		if views[i].S5xx != views[j].S5xx {
+			return views[i].S5xx > views[j].S5xx
+		}
+		if views[i].Requests != views[j].Requests {
+			return views[i].Requests > views[j].Requests
+		}
+		if views[i].Pattern != views[j].Pattern {
+			return views[i].Pattern < views[j].Pattern
+		}
+		return views[i].Method < views[j].Method
+	})
 	return views, nil
+}
+
+// appRoutes returns the routes of an app in name order.
+func appRoutes(app *discovery.App) []*discovery.Route {
+	routes := make([]*discovery.Route, 0, len(app.Routes))
+	for _, name := range sortedKeys(app.Routes) {
+		routes = append(routes, app.Routes[name])
+	}
+	return routes
 }

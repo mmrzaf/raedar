@@ -86,16 +86,16 @@ func TestFlushWritesMinutesWindowsAndPosition(t *testing.T) {
 	conn := testConn(t, databaseURL, schema)
 	routeID := insertRoute(t, st, "shop@docker")
 	clock := newTestClock(testBase.Add(30 * time.Second))
-	aggregator := New(st, "accesslog", discardLogger(), clock)
-	aggregator.Add(Measurement{
+	aggregator := New(st, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	mustAdd(t, aggregator, Measurement{
 		RouteID: routeID, Time: testBase.Add(5 * time.Second), Method: "GET", Path: "/api/orders/1",
 		Status: 200, Bytes: 100, LatencyMS: 12, CountLatency: true,
 	})
-	aggregator.Add(Measurement{
+	mustAdd(t, aggregator, Measurement{
 		RouteID: routeID, Time: testBase.Add(40 * time.Second), Method: "POST", Path: "/api/orders/2",
 		Status: 404, Bytes: 50, LatencyMS: 1500, CountLatency: true,
 	})
-	aggregator.Add(Measurement{
+	mustAdd(t, aggregator, Measurement{
 		RouteID: routeID, Time: testBase.Add(50 * time.Second), Method: "GET", Path: "/api/orders/1",
 		Status: 503, NoBackend: true, Bytes: 10, LatencyMS: 250, CountLatency: true,
 	})
@@ -174,17 +174,17 @@ func TestFlushIsAdditiveAcrossRestart(t *testing.T) {
 			Status: 200, LatencyMS: 12, CountLatency: true,
 		}
 	}
-	first := New(st, "accesslog", discardLogger(), clock)
-	first.Add(measurement(5 * time.Second))
-	first.Add(measurement(20 * time.Second))
+	first := New(st, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	mustAdd(t, first, measurement(5*time.Second))
+	mustAdd(t, first, measurement(20*time.Second))
 	first.SetPosition([]byte(`{"inode":7,"offset":100}`))
 	if err := first.Flush(ctx); err != nil {
 		t.Fatalf("first Flush() error = %v", err)
 	}
 	// After a restart the source resumes at the stored position; a late line
 	// for the same minute must add to the recorded row.
-	second := New(st, "accesslog", discardLogger(), clock)
-	second.Add(measurement(50 * time.Second))
+	second := New(st, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	mustAdd(t, second, measurement(50*time.Second))
 	if err := second.Flush(ctx); err != nil {
 		t.Fatalf("second Flush() error = %v", err)
 	}
@@ -216,19 +216,21 @@ func TestFlushIsAdditiveAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestFlushPlacesLateLinesInTheOldestMinute(t *testing.T) {
+func TestFlushWritesABacklogToItsOwnMinutesAndQueuesTheirHours(t *testing.T) {
 	st, databaseURL, schema := testSchema(t)
 	ctx := context.Background()
 	conn := testConn(t, databaseURL, schema)
 	routeID := insertRoute(t, st, "shop@docker")
-	clock := newTestClock(testBase.Add(10 * time.Minute))
-	aggregator := New(st, "accesslog", discardLogger(), clock)
-	aggregator.Add(Measurement{
-		RouteID: routeID, Time: testBase.Add(9 * time.Minute), Method: "GET", Path: "/api", Status: 200,
-	})
-	aggregator.Add(Measurement{
-		RouteID: routeID, Time: testBase.Add(4 * time.Minute), Method: "GET", Path: "/api", Status: 200,
-	})
+	// A backlog read five hours after the fact, for example after a restart.
+	clock := newTestClock(testBase.Add(5 * time.Hour))
+	aggregator := New(st, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	for _, offset := range []time.Duration{4 * time.Minute, 9 * time.Minute, 4*time.Hour + 59*time.Minute} {
+		if err := aggregator.Add(ctx, Measurement{
+			RouteID: routeID, Time: testBase.Add(offset), Method: "GET", Path: "/api", Status: 200,
+		}); err != nil {
+			t.Fatalf("Add() error = %v", err)
+		}
+	}
 	if err := aggregator.Flush(ctx); err != nil {
 		t.Fatalf("Flush() error = %v", err)
 	}
@@ -236,7 +238,6 @@ func TestFlushPlacesLateLinesInTheOldestMinute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read route_minute: %v", err)
 	}
-	defer rows.Close()
 	var minutes []time.Time
 	var requests []int64
 	for rows.Next() {
@@ -248,16 +249,56 @@ func TestFlushPlacesLateLinesInTheOldestMinute(t *testing.T) {
 		minutes = append(minutes, ts.UTC())
 		requests = append(requests, count)
 	}
-	wantMinutes := []time.Time{testBase.Add(4 * time.Minute), testBase.Add(9 * time.Minute)}
+	rows.Close()
+	wantMinutes := []time.Time{testBase.Add(4 * time.Minute), testBase.Add(9 * time.Minute), testBase.Add(4*time.Hour + 59*time.Minute)}
 	if !reflect.DeepEqual(minutes, wantMinutes) {
 		t.Errorf("minutes = %v, want %v", minutes, wantMinutes)
 	}
-	if !reflect.DeepEqual(requests, []int64{1, 1}) {
+	if !reflect.DeepEqual(requests, []int64{1, 1, 1}) {
 		t.Errorf("requests = %v, want one per minute", requests)
+	}
+	// Only the hour the next rollup would not recompute is queued.
+	var queued []time.Time
+	rows, err = conn.Query(ctx, `select ts from rollup_pending order by ts`)
+	if err != nil {
+		t.Fatalf("read rollup_pending: %v", err)
+	}
+	for rows.Next() {
+		var ts time.Time
+		if err := rows.Scan(&ts); err != nil {
+			t.Fatalf("scan rollup_pending: %v", err)
+		}
+		queued = append(queued, ts.UTC())
+	}
+	rows.Close()
+	if !reflect.DeepEqual(queued, []time.Time{testBase}) {
+		t.Errorf("queued = %v, want %v", queued, []time.Time{testBase})
+	}
+
+	hours, err := st.Rollup(ctx, testBase.Add(5*time.Hour+5*time.Minute), time.UTC, 7*24*time.Hour)
+	if err != nil {
+		t.Fatalf("Rollup() error = %v", err)
+	}
+	if hours != 4 {
+		t.Errorf("hours recomputed = %d, want the last three and the queued one", hours)
+	}
+	var hourly int64
+	if err := conn.QueryRow(ctx, `select requests from route_hour where route_id = $1 and ts = $2`, routeID, testBase).Scan(&hourly); err != nil {
+		t.Fatalf("read route_hour: %v", err)
+	}
+	if hourly != 2 {
+		t.Errorf("hourly requests = %d, want the two backlog lines", hourly)
+	}
+	var left int64
+	if err := conn.QueryRow(ctx, `select count(*) from rollup_pending`).Scan(&left); err != nil {
+		t.Fatalf("count rollup_pending: %v", err)
+	}
+	if left != 0 {
+		t.Errorf("rollup_pending rows = %d, want the queue emptied", left)
 	}
 }
 
-func TestFlushDropsOldestAndRecordsGap(t *testing.T) {
+func TestFlushKeepsBucketsWhileTheDatabaseIsDown(t *testing.T) {
 	st, databaseURL, schema := testSchema(t)
 	ctx := context.Background()
 	conn := testConn(t, databaseURL, schema)
@@ -268,41 +309,29 @@ func TestFlushDropsOldestAndRecordsGap(t *testing.T) {
 	}
 	broken.Close()
 	clock := newTestClock(testBase.Add(2 * time.Minute))
-	aggregator := New(broken, "accesslog", discardLogger(), clock)
-	aggregator.Add(Measurement{
-		RouteID: routeID, Time: testBase, Method: "GET", Path: "/api", Status: 200,
-	})
-	aggregator.Add(Measurement{
-		RouteID: routeID, Time: testBase.Add(time.Minute), Method: "GET", Path: "/api", Status: 200,
-	})
+	aggregator := New(broken, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	for _, offset := range []time.Duration{0, time.Minute} {
+		if err := aggregator.Add(ctx, Measurement{
+			RouteID: routeID, Time: testBase.Add(offset), Method: "GET", Path: "/api", Status: 200,
+		}); err != nil {
+			t.Fatalf("Add() error = %v", err)
+		}
+	}
 	if err := aggregator.Flush(ctx); err == nil {
 		t.Fatal("Flush() error = nil, want the closed pool error")
 	}
-	// The database stays unreachable for longer than the buffer; the buckets
-	// are dropped and the gap is recorded on the next successful flush.
-	clock.Advance(35 * time.Minute)
+	// However long the database stays unreachable, nothing is dropped.
+	clock.Advance(3 * time.Hour)
 	aggregator.store = st
 	if err := aggregator.Flush(ctx); err != nil {
 		t.Fatalf("Flush() after the outage error = %v", err)
 	}
-	var minutes int64
-	if err := conn.QueryRow(ctx, `select count(*) from route_minute`).Scan(&minutes); err != nil {
-		t.Fatalf("count route_minute: %v", err)
+	var requests int64
+	if err := conn.QueryRow(ctx, `select coalesce(sum(requests), 0) from route_minute`).Scan(&requests); err != nil {
+		t.Fatalf("sum route_minute: %v", err)
 	}
-	if minutes != 0 {
-		t.Errorf("route_minute rows = %d, want the dropped buckets to be gone", minutes)
-	}
-	var title string
-	var severity, subject string
-	err = conn.QueryRow(ctx, `select title, severity, subject from events where kind = 'gap'`).Scan(&title, &severity, &subject)
-	if err != nil {
-		t.Fatalf("read gap event: %v", err)
-	}
-	if title != "dropped 2 minutes of traffic" {
-		t.Errorf("gap title = %q, want the dropped minutes", title)
-	}
-	if severity != "warning" || subject != "accesslog" {
-		t.Errorf("gap event = %q, %q, want a warning for the access log", severity, subject)
+	if requests != 2 {
+		t.Errorf("requests = %d, want both lines written after the outage", requests)
 	}
 }
 
@@ -313,8 +342,8 @@ func TestRunFlushesAfterTheMinute(t *testing.T) {
 	conn := testConn(t, databaseURL, schema)
 	routeID := insertRoute(t, st, "shop@docker")
 	clock := newTestClock(testBase.Add(10 * time.Second))
-	aggregator := New(st, "accesslog", discardLogger(), clock)
-	aggregator.Add(Measurement{
+	aggregator := New(st, "accesslog", discardLogger(), clock, 7*24*time.Hour)
+	mustAdd(t, aggregator, Measurement{
 		RouteID: routeID, Time: testBase.Add(10 * time.Second), Method: "GET", Path: "/api", Status: 200,
 	})
 	done := make(chan error, 1)
@@ -333,5 +362,13 @@ func TestRunFlushesAfterTheMinute(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Run() did not stop")
+	}
+}
+
+// mustAdd counts one measurement and fails the test when Add fails.
+func mustAdd(t *testing.T, aggregator *Aggregator, measurement Measurement) {
+	t.Helper()
+	if err := aggregator.Add(context.Background(), measurement); err != nil {
+		t.Fatalf("Add() error = %v", err)
 	}
 }

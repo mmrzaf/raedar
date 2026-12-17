@@ -566,10 +566,12 @@ func parseLogLevel(s string) (slog.Level, error) {
 	return 0, errors.New("must be debug, info, warn or error")
 }
 
-// parseLocation parses an IANA time zone name.
+// parseLocation parses an IANA time zone name. It refuses "Local", which Go
+// accepts but which means nothing to PostgreSQL, where the rollups and
+// sparklines use the zone by name.
 func parseLocation(s string) (*time.Location, error) {
 	location, err := time.LoadLocation(s)
-	if err != nil {
+	if err != nil || location.String() == "Local" {
 		return nil, errors.New("must be an IANA time zone, for example Asia/Tehran")
 	}
 	return location, nil

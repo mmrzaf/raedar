@@ -51,7 +51,7 @@ export RAEDAR_ACCESSLOG_PATH=./testdata/accesslog/sample.log
 go run ./cmd/raedar serve
 ```
 
-`testdata/accesslog/` contains recorded access logs (with made-up hosts and paths) that can be replayed to produce traffic, errors and latency spikes.
+`testdata/accesslog/` contains recorded access logs (with made-up hosts and paths), with traffic, errors and latency spikes, that the access-log tests read.
 
 The UI's static files are served from disk instead of the embedded copy when `RAEDAR_DEV_STATIC=./internal/web/static` is set, so changes show up on reload.
 

@@ -33,12 +33,22 @@ const count = (value) => {
   return trim(value, size < 10 && !Number.isInteger(value) ? 1 : 0);
 };
 
+// cores shows millicores as cores with two significant digits, matching the
+// server's tables.
+const cores = (value) => {
+  const amount = value / 1000;
+  if (amount <= 0) return "0 cores";
+  if (amount < 0.01) return "<0.01 cores";
+  if (amount < 1) return `${Number(amount.toPrecision(2))} cores`;
+  return `${amount.toFixed(2)} cores`;
+};
+
 const FORMATTERS = {
   count,
   bytes,
   ms: milliseconds,
   percent: (value) => `${trim(value, value < 10 ? 1 : 0)}%`,
-  millicores: (value) => `${trim(value / 1000, 2)} cores`,
+  millicores: cores,
   load: (value) => trim(value, 2),
 };
 
@@ -48,7 +58,10 @@ export function formatValue(unit, value) {
   return (FORMATTERS[unit] || count)(value);
 }
 
-// formatAxis renders an axis tick, which only needs to be short and exact.
+// formatAxis renders an axis tick, which only needs to be short and exact:
+// ticks on a quiet container's CPU chart are thousandths of a core, so they
+// are not floored like a reading.
 export function formatAxis(unit, value) {
+  if (unit === "millicores" && value > 0 && value < 10) return `${Number((value / 1000).toPrecision(2))} cores`;
   return formatValue(unit, value);
 }

@@ -292,7 +292,7 @@ func newContainer(inspect docker.ContainerInspect) *Container {
 		ImageRef:      inspect.ImageRef,
 		ImageID:       inspect.ImageID,
 		Labels:        inspect.Labels,
-		Identity:      identify(inspect.Name, inspect.Labels),
+		Identity:      identify(inspect.Name, inspect.Labels, inspect.RestartPolicy),
 		State:         inspect.State,
 		Health:        inspect.Health,
 		ExitCode:      inspect.ExitCode,

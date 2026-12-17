@@ -41,7 +41,7 @@ func TestProbeStateResultsAndRollup(t *testing.T) {
 		t.Errorf("percent = %v, %v; want 50", percent, known)
 	}
 	// Rolling up the hour gives the same totals from the hourly table.
-	if err := st.Rollup(ctx, hour.Add(time.Hour+10*time.Minute), time.UTC); err != nil {
+	if _, err := st.Rollup(ctx, hour.Add(time.Hour+10*time.Minute), time.UTC, 7*24*time.Hour); err != nil {
 		t.Fatalf("Rollup() error = %v", err)
 	}
 	hourly, err := st.ProbeAvailability(ctx, []int64{routeID}, rng, SourceHours)

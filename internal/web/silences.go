@@ -12,7 +12,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
-// silenceView is one row of the silences page.
+// silenceView is one silence of the alerts column.
 type silenceView struct {
 	ID        int64
 	Kind      string
@@ -23,31 +23,7 @@ type silenceView struct {
 	Remaining time.Duration
 }
 
-// silencesPage renders the silences page and its form.
-func (s *Server) silencesPage(w http.ResponseWriter, request *http.Request) {
-	s.renderSilences(w, request, http.StatusOK, "")
-}
-
-func (s *Server) renderSilences(w http.ResponseWriter, request *http.Request, status int, message string) {
-	now := s.clock.Now()
-	silences, err := s.store.ListSilences(request.Context(), now, 100)
-	if err != nil {
-		s.logger.Error("read silences", "error", err)
-		http.Error(w, "cannot read silences", http.StatusInternalServerError)
-		return
-	}
-	views := make([]silenceView, 0, len(silences))
-	for _, silence := range silences {
-		views = append(views, s.silenceView(silence, now))
-	}
-	s.renderStatus(w, "silences.html", map[string]any{
-		"Page":     pageData{Title: "Silences", HostName: s.cfg.HostName, Now: now, Version: s.version, Sources: s.sourceViews(request), Nav: "silences", Location: s.cfg.Location},
-		"Silences": views,
-		"Error":    message,
-	}, status)
-}
-
-// silenceView renders one silence for the page.
+// silenceView renders one silence for the alerts column.
 func (s *Server) silenceView(silence store.Silence, now time.Time) silenceView {
 	scope := "everything"
 	parts := make([]string, 0, 2)
@@ -101,7 +77,7 @@ func (s *Server) createSilence(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	if err := request.ParseForm(); err != nil {
-		s.renderSilences(w, request, http.StatusBadRequest, "cannot read the form")
+		s.renderRadar(w, request, http.StatusBadRequest, "cannot read the form")
 		return
 	}
 	reason := strings.TrimSpace(request.PostForm.Get("reason"))
@@ -110,20 +86,20 @@ func (s *Server) createSilence(w http.ResponseWriter, request *http.Request) {
 	rawDuration := strings.TrimSpace(request.PostForm.Get("duration"))
 
 	if reason == "" {
-		s.renderSilences(w, request, http.StatusBadRequest, "a reason is required")
+		s.renderRadar(w, request, http.StatusBadRequest, "a reason is required")
 		return
 	}
 	if rule == "" && subject == "" {
-		s.renderSilences(w, request, http.StatusBadRequest, "a rule or a subject is required; a silence must not cover everything")
+		s.renderRadar(w, request, http.StatusBadRequest, "a rule or a subject is required; a silence must not cover everything")
 		return
 	}
 	duration, err := config.ParseDuration(rawDuration)
 	if err != nil {
-		s.renderSilences(w, request, http.StatusBadRequest, "duration: "+err.Error())
+		s.renderRadar(w, request, http.StatusBadRequest, "duration: "+err.Error())
 		return
 	}
 	if duration > store.MaxSilenceDuration {
-		s.renderSilences(w, request, http.StatusBadRequest,
+		s.renderRadar(w, request, http.StatusBadRequest,
 			fmt.Sprintf("duration must be at most %d days", int(store.MaxSilenceDuration/(24*time.Hour))))
 		return
 	}
@@ -143,10 +119,10 @@ func (s *Server) createSilence(w http.ResponseWriter, request *http.Request) {
 	}
 	if _, err := s.store.CreateSilence(request.Context(), silence); err != nil {
 		s.logger.Error("create silence", "error", err)
-		s.renderSilences(w, request, http.StatusInternalServerError, "could not save the silence")
+		s.renderRadar(w, request, http.StatusInternalServerError, "could not save the silence")
 		return
 	}
-	http.Redirect(w, request, "/silences", http.StatusSeeOther)
+	http.Redirect(w, request, "/#silences", http.StatusSeeOther)
 }
 
 // deleteSilence removes one silence and redirects back to the list.
@@ -165,21 +141,7 @@ func (s *Server) deleteSilence(w http.ResponseWriter, request *http.Request) {
 		http.Error(w, "cannot delete the silence", http.StatusInternalServerError)
 		return
 	}
-	http.Redirect(w, request, "/silences", http.StatusSeeOther)
-}
-
-// deliveriesPage renders the recent deliveries.
-func (s *Server) deliveriesPage(w http.ResponseWriter, request *http.Request) {
-	rows, err := s.store.RecentDeliveries(request.Context(), 200)
-	if err != nil {
-		s.logger.Error("read deliveries", "error", err)
-		http.Error(w, "cannot read deliveries", http.StatusInternalServerError)
-		return
-	}
-	s.render(w, "deliveries.html", map[string]any{
-		"Page": pageData{Title: "Deliveries", HostName: s.cfg.HostName, Now: s.clock.Now(), Version: s.version, Sources: s.sourceViews(request), Nav: "deliveries", Location: s.cfg.Location},
-		"Rows": rows,
-	})
+	http.Redirect(w, request, "/#silences", http.StatusSeeOther)
 }
 
 // sameOrigin reports whether a form POST comes from this host. It refuses

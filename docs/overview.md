@@ -43,12 +43,12 @@ At 21:04 the error rate on `git.example.com` climbs from its usual 0.1 % to 8 %.
 8.2% of requests fail (usual at this hour: 0.1%)
 since 21:04 · 6 min after deploy shop 1.4.1 → 1.4.2
 most errors: POST /api/repos/:n/push
-https://raedar.example.com/apps/shop?from=…&to=…
+https://raedar.example.com/?incident=812
 ```
 
-The link opens the shop page on that time window. The error line jumps right after the deploy marker. Clicking the spike shows the shop container's logs from that minute. After a rollback the rate falls back, and at 21:25 a second message says the incident is resolved after 21 minutes.
+The link opens shop on the screen around the incident: the error line jumps right after the deploy marker, and clicking the spike shows the shop container's logs from that minute. After a rollback the rate falls back, and at 21:25 a second message says the incident is resolved after 21 minutes.
 
-The next morning's digest mentions that `/` is at 81 % and growing about 0.4 GB a day, full in roughly 12 days. On the Patterns page, the latency heatmap for the same app shows a clear band every night between 02:00 and 03:00. Adding the Postgres container's CPU to the shop charts shows that it lines up with the nightly backup.
+The next morning's digest mentions that `/` is at 81 % and growing about 0.4 GB a day, full in roughly 12 days. In shop's Patterns view, the latency heatmap shows a clear band every night between 02:00 and 03:00, and the same view for the Postgres container's CPU shows that it lines up with the nightly backup.
 
 ## Out of scope
 

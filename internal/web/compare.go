@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
@@ -11,8 +12,8 @@ import (
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
-// defaultCompared is how many apps the compare page selects when the request
-// names none: the busiest ones.
+// defaultCompared is how many apps a compare view shows when the request
+// names none and the app has no group: it and the busiest others.
 const defaultCompared = 4
 
 // requestTotals are the request counters of one subject over a range.
@@ -99,8 +100,10 @@ type compareGroup struct {
 	Apps string
 }
 
-// comparePageData is the data of the compare page.
-type comparePageData struct {
+// compareView is the data of the compare view of an app panel.
+type compareView struct {
+	// Focus is the app whose panel the comparison is in.
+	Focus    string
 	Apps     []compareApp
 	Groups   []compareGroup
 	Selected []string
@@ -112,12 +115,13 @@ type comparePageData struct {
 	Events   []eventView
 }
 
-// selectedApps returns the apps the request asks for: the apps parameter
-// (comma-separated or repeated) and every app of the group parameter. Unknown
-// names are dropped; without a valid selection the busiest apps are used.
-func (s *Server) selectedApps(request *http.Request, model *discovery.Model) []string {
+// selectedApps returns the apps a compare view shows: the focused app first,
+// then the apps parameter (comma-separated or repeated) or every app of the
+// group parameter. Without either, the focused app's group, or else the
+// busiest other apps. Unknown names are dropped.
+func (s *Server) selectedApps(request *http.Request, model *discovery.Model, focus *discovery.App) ([]string, error) {
 	query := request.URL.Query()
-	chosen := make(map[string]bool)
+	chosen := map[string]bool{focus.Name: true}
 	for _, value := range query["apps"] {
 		for _, name := range splitApps(value) {
 			if _, ok := model.Apps[name]; ok {
@@ -125,70 +129,66 @@ func (s *Server) selectedApps(request *http.Request, model *discovery.Model) []s
 			}
 		}
 	}
-	if group := query.Get("group"); group != "" {
+	group := query.Get("group")
+	if !query.Has("apps") && group == "" {
+		group = focus.Group
+	}
+	if group != "" {
 		for name, app := range model.Apps {
 			if app.Group == group {
 				chosen[name] = true
 			}
 		}
 	}
-	names := make([]string, 0, len(chosen))
-	for name := range chosen {
-		names = append(names, name)
+	if len(chosen) == 1 && !query.Has("apps") {
+		busiest, err := s.busiestApps(request.Context(), model)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range busiest {
+			if len(chosen) < defaultCompared {
+				chosen[name] = true
+			}
+		}
 	}
-	sort.Strings(names)
+	others := make([]string, 0, len(chosen))
+	for name := range chosen {
+		if name != focus.Name {
+			others = append(others, name)
+		}
+	}
+	sort.Strings(others)
+	names := append([]string{focus.Name}, others...)
 	if len(names) > maxAppsPerSeries {
 		names = names[:maxAppsPerSeries]
 	}
-	if len(names) > 0 || query.Has("apps") || query.Has("group") {
-		return names
-	}
-	return s.busiestApps(request.Context(), model)
+	return names, nil
 }
 
-// busiestApps returns up to defaultCompared apps with the most requests in the
-// last hour, falling back to the first apps by name when there is no traffic.
-func (s *Server) busiestApps(ctx context.Context, model *discovery.Model) []string {
+// busiestApps returns the apps with requests in the last hour, busiest first.
+func (s *Server) busiestApps(ctx context.Context, model *discovery.Model) ([]string, error) {
 	views, err := s.appViews(ctx, model, map[store.IncidentKey]store.Incident{}, s.clock.Now())
 	if err != nil {
-		views = nil
+		return nil, fmt.Errorf("read the app traffic: %w", err)
 	}
 	sort.SliceStable(views, func(i, j int) bool { return views[i].RequestsPerMinute > views[j].RequestsPerMinute })
 	var names []string
 	for _, view := range views {
-		if len(names) == defaultCompared {
-			break
-		}
-		if _, ok := model.Apps[view.Name]; ok && view.RequestsPerMinute > 0 {
+		if view.RequestsPerMinute > 0 {
 			names = append(names, view.Name)
 		}
 	}
-	if len(names) == 0 {
-		for _, name := range sortedKeys(model.Apps) {
-			if len(names) == defaultCompared {
-				break
-			}
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-	return names
+	return names, nil
 }
 
-// comparePage renders the comparison of several apps: a table of totals over
-// the range and aligned charts of the combined and individual series.
-func (s *Server) comparePage(w http.ResponseWriter, request *http.Request) {
-	model := s.model.Model()
-	now := s.clock.Now()
-	page := pageData{Title: "Compare", HostName: s.cfg.HostName, Now: now, Version: s.version,
-		Sources: s.sourceViews(request), Nav: "compare", Location: s.cfg.Location}
-	if model == nil {
-		s.render(w, "compare.html", map[string]any{"Page": page, "Data": comparePageData{}, "RangePresets": rangePresets()})
-		return
+// compareData gathers the compare view of an app: it beside the apps the
+// request picks, or else its group or the busiest apps.
+func (s *Server) compareData(request *http.Request, model *discovery.Model, focus *discovery.App, timeRange rangeView) (compareView, error) {
+	selected, err := s.selectedApps(request, model, focus)
+	if err != nil {
+		return compareView{}, err
 	}
-	selected := s.selectedApps(request, model)
-	timeRange := s.rangeFromQuery(request)
-	data := comparePageData{Selected: selected, Joined: strings.Join(selected, ","), Range: timeRange}
+	data := compareView{Focus: focus.Name, Selected: selected, Joined: strings.Join(selected, ","), Range: timeRange}
 	picked := make(map[string]bool, len(selected))
 	for _, name := range selected {
 		picked[name] = true
@@ -204,25 +204,23 @@ func (s *Server) comparePage(w http.ResponseWriter, request *http.Request) {
 	for _, name := range sortedKeys(groups) {
 		data.Groups = append(data.Groups, compareGroup{Name: name, Apps: strings.Join(groups[name], ",")})
 	}
-	if len(selected) > 0 {
-		rows, combined, err := s.compareRows(request.Context(), model, selected, timeRange)
-		if err != nil {
-			s.logger.Error("compare totals", "error", err)
-			http.Error(w, "cannot read the comparison", http.StatusInternalServerError)
-			return
-		}
-		data.Rows, data.Combined = rows, combined
-		for _, name := range selected {
-			events, err := s.eventsForApp(request, model.Apps[name].ID, timeRange)
-			if err != nil {
-				http.Error(w, "cannot read the events", http.StatusInternalServerError)
-				return
-			}
-			data.Events = append(data.Events, events...)
-		}
-		sort.Slice(data.Events, func(i, j int) bool { return data.Events[i].TS.After(data.Events[j].TS) })
+	rows, combined, err := s.compareRows(request.Context(), model, selected, timeRange)
+	if err != nil {
+		return compareView{}, fmt.Errorf("read the compare totals: %w", err)
 	}
-	s.render(w, "compare.html", map[string]any{"Page": page, "Data": data, "RangePresets": rangePresets()})
+	data.Rows, data.Combined = rows, combined
+	for _, name := range selected {
+		events, err := s.eventsForApp(request, model.Apps[name].ID, timeRange)
+		if err != nil {
+			return compareView{}, fmt.Errorf("read the events of %s: %w", name, err)
+		}
+		for i := range events {
+			events[i].App = name
+		}
+		data.Events = append(data.Events, events...)
+	}
+	sort.Slice(data.Events, func(i, j int) bool { return data.Events[i].TS.After(data.Events[j].TS) })
+	return data, nil
 }
 
 // compareRows reads the totals of every selected app and of all of them

@@ -147,25 +147,9 @@ func (s *Store) SlotSamples(ctx context.Context, from time.Time) (map[int64]Slot
 
 // Events returns the events of one kind in a time range, oldest first.
 func (s *Store) Events(ctx context.Context, kind EventKind, from, to time.Time) ([]Event, error) {
-	rows, err := s.pool.Query(ctx, `
-		select id, ts, kind, severity, app_id, slot_id, route_id, subject, title, data
-		from events
-		where kind = $1 and ts >= $2 and ts < $3
-		order by ts`, kind, from, to)
+	events, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where kind = $1 and ts >= $2 and ts < $3 order by ts`, kind, from, to)
 	if err != nil {
-		return nil, fmt.Errorf("read %s events: %w", kind, err)
-	}
-	defer rows.Close()
-	var events []Event
-	for rows.Next() {
-		var event Event
-		if err := rows.Scan(&event.ID, &event.TS, &event.Kind, &event.Severity, &event.AppID, &event.SlotID,
-			&event.RouteID, &event.Subject, &event.Title, &event.Data); err != nil {
-			return nil, fmt.Errorf("scan %s event: %w", kind, err)
-		}
-		events = append(events, event)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read %s events: %w", kind, err)
 	}
 	return events, nil

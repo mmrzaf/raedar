@@ -20,7 +20,7 @@ Lifecycle:
 - **Change of severity.** A warning that becomes critical (for example disk usage crossing the second threshold) sends a new message for the same incident.
 - **One-shot.** Some rules describe something that happened rather than a state: they open and resolve at once and send a single message.
 
-Incidents for apps labeled `raedar.alerts=false` are recorded and shown, but not sent. Their opening messages wait until alerts are turned back on; a resolution that comes in the meantime is dropped. A Traefik router labeled `raedar.ignore=true` is left out of the route rules entirely; it still appears on its app page. Acked incidents stay silent for the rest of the episode. Incidents covered by a [silence](notifications.md#silences) are recorded and their page waits until the silence expires; if the incident is still open, it is sent then.
+Incidents for apps labeled `raedar.alerts=false` are recorded and shown, but not sent. Their opening messages wait until alerts are turned back on; a resolution that comes in the meantime is dropped. A Traefik router labeled `raedar.ignore=true` is left out of the route rules entirely; it still appears in its app's panel. Acked incidents stay silent for the rest of the episode. Incidents covered by a [silence](notifications.md#silences) are recorded and their page waits until the silence expires; if the incident is still open, it is sent then.
 
 ## Baselines
 
@@ -48,7 +48,7 @@ While `route.down` is open for a route, `route.errors` and `route.slow` stay qui
 
 The catch-all file router (`fallback@*`) and the synthetic `(unrouted)` route are not an app's traffic. They are recorded and shown, but they never open an incident or page. Use `RAEDAR_ROUTE_IGNORE` with route name patterns to exclude other infrastructure routes. For a long-lived endpoint that is not detected automatically, add its path prefixes with the `raedar.latency.ignore` label.
 
-A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`, and the remaining cycles are recorded on the Deliveries page without messages.
+A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`, and the remaining cycles are recorded in the deliveries of the alerts column without messages.
 
 ### Containers
 
@@ -114,7 +114,7 @@ Each message answers what, how bad, since when, and where to look first.
 6.4% of requests fail (usual at this hour: 0.2%)
 since 14:32 · 4 min after deploy shop 2.3.0 → 2.4.0
 most errors: POST /api/checkout
-https://raedar.example.com/incidents/812
+https://raedar.example.com/?incident=812
 ```
 
 ```

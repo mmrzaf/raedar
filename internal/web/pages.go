@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -23,14 +22,16 @@ type pageData struct {
 	HostName string
 	Now      time.Time
 	Version  string
-	Sources  []sourceView
-	Nav      string
 	Location *time.Location
 }
 
-// appPageData is the data of the app page.
-type appPageData struct {
-	pageData
+// page returns the common data of a page.
+func (s *Server) page(title string, now time.Time) pageData {
+	return pageData{Title: title, HostName: s.cfg.HostName, Now: now, Version: s.version, Location: s.cfg.Location}
+}
+
+// appChartsView is the data of the Now view of an app panel.
+type appChartsView struct {
 	App        *appDetail
 	Range      rangeView
 	Paths      []pathView
@@ -74,23 +75,25 @@ type appDetail struct {
 
 // domainStatus is one domain with its certificate status.
 type domainStatus struct {
-	Name   string
-	Status string
+	Name string
+	// Cert is the latest check of the domain's certificate, nil before the
+	// first check.
+	Cert *certView
 }
 
 // containerView is one container row.
 type containerView struct {
-	SlotID   int64
-	Slot     string
-	Name     string
-	Image    string
-	State    string
-	Health   string
-	Uptime   time.Duration
-	Restarts int
-	CPU      float64
-	Memory   int64
-	ID       string
+	SlotID  int64
+	Slot    string
+	Name    string
+	Image   string
+	State   string
+	Health  string
+	Uptime  time.Duration
+	Crashes int
+	CPU     float64
+	Memory  int64
+	ID      string
 }
 
 // rangeView is the selected time range.
@@ -98,21 +101,6 @@ type rangeView struct {
 	From   time.Time
 	To     time.Time
 	Preset string
-}
-
-// incidentPageData is the data of the incident page.
-type incidentPageData struct {
-	pageData
-	Incident    *store.Incident
-	App         string
-	Duration    time.Duration
-	Details     map[string]any
-	Pages       []store.Page
-	Deliveries  []store.Delivery
-	ChartSeries string
-	ChartFrom   time.Time
-	ChartTo     time.Time
-	Link        string
 }
 
 // aboutPageData is the data of the about page.
@@ -162,41 +150,38 @@ type sourceStateView struct {
 	UpdatedAt time.Time
 }
 
-// appPage renders one app.
-func (s *Server) appPage(w http.ResponseWriter, request *http.Request) {
-	name := request.PathValue("app")
-	model := s.model.Model()
-	app, ok := model.Apps[name]
-	if !ok {
-		http.NotFound(w, request)
-		return
-	}
-	timeRange := s.rangeFromQuery(request)
+// appChartsData gathers the charts view of an app: its charts, containers,
+// checks, paths and events over the selected range.
+func (s *Server) appChartsData(request *http.Request, app *discovery.App, timeRange rangeView) (map[string]any, error) {
 	now := s.clock.Now()
 	certs, err := s.certViews(request.Context(), now)
 	if err != nil {
-		http.Error(w, "cannot read the certificates", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the certificates: %w", err)
 	}
-	certStatus := make(map[string]string, len(certs))
-	for _, cert := range certs {
-		certStatus[cert.Domain] = cert.Status
+	certByDomain := make(map[string]*certView, len(certs))
+	for i := range certs {
+		certByDomain[certs[i].Domain] = &certs[i]
 	}
-	detail := &appDetail{Name: app.Name, Status: appStatus(mustOpenMap(request, s), app)}
-	for _, route := range app.Routes {
-		for _, domain := range route.Domains {
-			detail.Domains = append(detail.Domains, domainStatus{Name: domain, Status: certStatus[domain]})
-		}
+	incidents, err := s.store.OpenIncidents(request.Context())
+	if err != nil {
+		return nil, fmt.Errorf("read the open incidents: %w", err)
+	}
+	detail := &appDetail{Name: app.Name, Status: appStatus(incidents, app)}
+	var domains []string
+	for _, route := range appRoutes(app) {
+		domains = append(domains, route.Domains...)
+	}
+	sort.Strings(domains)
+	for _, domain := range dedupe(domains) {
+		detail.Domains = append(detail.Domains, domainStatus{Name: domain, Cert: certByDomain[domain]})
 	}
 	slotSamples, err := s.store.SlotSamples(request.Context(), now.Add(-10*time.Minute))
 	if err != nil {
-		http.Error(w, "cannot read the container samples", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the container samples: %w", err)
 	}
-	crashes, err := s.store.Events(request.Context(), "crashed", now.Add(-24*time.Hour), now)
+	crashes, err := s.store.Events(request.Context(), store.EventCrashed, timeRange.From, timeRange.To)
 	if err != nil {
-		http.Error(w, "cannot read the crash events", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the crash events: %w", err)
 	}
 	for _, slot := range app.Slots {
 		view := containerView{SlotID: slot.ID, Slot: slot.Key}
@@ -212,7 +197,7 @@ func (s *Server) appPage(w http.ResponseWriter, request *http.Request) {
 		}
 		for _, event := range crashes {
 			if event.SlotID != nil && *event.SlotID == slot.ID {
-				view.Restarts++
+				view.Crashes++
 			}
 		}
 		if sample, ok := slotSamples[slot.ID]; ok {
@@ -221,120 +206,52 @@ func (s *Server) appPage(w http.ResponseWriter, request *http.Request) {
 		}
 		detail.Containers = append(detail.Containers, view)
 	}
-	paths, err := s.pathsFor(request, app)
+	paths, err := s.paths(request.Context(), appRoutes(app), timeRange.From, timeRange.To)
 	if err != nil {
-		http.Error(w, "cannot read the paths", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the paths: %w", err)
 	}
 	events, err := s.eventsForApp(request, app.ID, timeRange)
 	if err != nil {
-		http.Error(w, "cannot read the events", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the events: %w", err)
 	}
 	checks, err := s.checkViews(request.Context(), app, timeRange)
 	if err != nil {
-		http.Error(w, "cannot read the availability checks", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the availability checks: %w", err)
 	}
-	s.render(w, "app.html", map[string]any{
-		"Page": pageData{Title: app.Name, HostName: s.cfg.HostName, Now: now, Version: s.version,
-			Sources: s.sourceViews(request), Nav: "overview", Location: s.cfg.Location},
-		"App":          detail,
-		"Data":         appPageData{App: detail, Range: timeRange, Paths: paths, Events: events, Containers: detail.Containers, Checks: checks},
-		"RangePresets": rangePresets(),
-	})
+	return map[string]any{
+		"App":  detail,
+		"Data": appChartsView{App: detail, Range: timeRange, Paths: paths, Events: events, Containers: detail.Containers, Checks: checks},
+	}, nil
 }
 
-// mustOpenMap returns the open incidents, or an empty map.
-func mustOpenMap(request *http.Request, s *Server) map[store.IncidentKey]store.Incident {
-	open, err := s.store.OpenIncidents(request.Context())
-	if err != nil {
-		return map[store.IncidentKey]store.Incident{}
-	}
-	return open
-}
-
-// hostPage renders the host page.
-func (s *Server) hostPage(w http.ResponseWriter, request *http.Request) {
+// hostChartsData gathers the charts view of the host: its charts, Docker
+// disk, systemd units and certificates.
+func (s *Server) hostChartsData(request *http.Request, timeRange rangeView) (map[string]any, error) {
 	now := s.clock.Now()
 	host, err := s.hostView(request.Context(), now)
 	if err != nil {
-		http.Error(w, "cannot read the host", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the host: %w", err)
 	}
 	units, err := s.unitViews(request.Context())
 	if err != nil {
-		http.Error(w, "cannot read the units", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the units: %w", err)
 	}
 	certs, err := s.certViews(request.Context(), now)
 	if err != nil {
-		http.Error(w, "cannot read the certificates", http.StatusInternalServerError)
-		return
+		return nil, fmt.Errorf("read the certificates: %w", err)
 	}
-	s.render(w, "host.html", map[string]any{
-		"Page": pageData{Title: "Host", HostName: s.cfg.HostName, Now: now, Version: s.version,
-			Sources: s.sourceViews(request), Nav: "host", Location: s.cfg.Location},
-		"Host": host, "Units": units, "Certs": certs, "Range": s.rangeFromQuery(request),
-		"RangePresets": rangePresets(),
-	})
-}
-
-// incidentPage renders one incident.
-func (s *Server) incidentPage(w http.ResponseWriter, request *http.Request) {
-	id, err := strconv.ParseInt(request.PathValue("id"), 10, 64)
+	all, err := s.eventsForApp(request, 0, timeRange)
 	if err != nil {
-		badRequest(w, "the incident ID must be a number")
-		return
+		return nil, fmt.Errorf("read the events: %w", err)
 	}
-	incident, err := s.store.IncidentByID(request.Context(), id)
-	if err != nil {
-		http.Error(w, "cannot read the incident", http.StatusInternalServerError)
-		return
-	}
-	if incident == nil {
-		http.NotFound(w, request)
-		return
-	}
-	pages, err := s.store.PagesForEpisode(request.Context(), id, incident.Episode)
-	if err != nil {
-		http.Error(w, "cannot read the notification state", http.StatusInternalServerError)
-		return
-	}
-	deliveries, err := s.store.Deliveries(request.Context(), id)
-	if err != nil {
-		http.Error(w, "cannot read the deliveries", http.StatusInternalServerError)
-		return
-	}
-	duration := s.clock.Now().Sub(incident.OpenedAt)
-	if incident.ResolvedAt != nil {
-		duration = incident.ResolvedAt.Sub(incident.OpenedAt)
-	}
-	details := map[string]any{}
-	if len(incident.Details) > 0 {
-		_ = decodeJSON(incident.Details, &details)
-	}
-	from := incident.OpenedAt.Add(-30 * time.Minute)
-	to := incident.OpenedAt.Add(30 * time.Minute)
-	key := ""
-	link := "/"
-	if incident.RouteID != nil && s.model.Model() != nil {
-		for _, route := range s.model.Model().Routes {
-			if route.ID == *incident.RouteID {
-				key = seriesRef{Kind: subjectRoute, Subject: route.Name, Metric: "p95"}.String()
-				if route.App != nil {
-					link = "/apps/" + route.App.Name
-				}
-			}
+	// The host's events are the ones of no app: units, certificates, sources.
+	var events []eventView
+	for _, event := range all {
+		if event.App == "" {
+			events = append(events, event)
 		}
 	}
-	s.render(w, "incident.html", map[string]any{
-		"Page": pageData{Title: "Incident", HostName: s.cfg.HostName, Now: s.clock.Now(), Version: s.version,
-			Sources: s.sourceViews(request), Nav: "", Location: s.cfg.Location},
-		"Data": incidentPageData{Incident: incident, App: incidentApp(*incident), Duration: duration,
-			Details: details, Pages: pages, Deliveries: deliveries,
-			ChartSeries: key, ChartFrom: from, ChartTo: to, Link: link},
-	})
+	return map[string]any{"Host": host, "Units": units, "Certs": certs, "Range": timeRange, "Events": events}, nil
 }
 
 // aboutPage renders the about page.
@@ -361,8 +278,7 @@ func (s *Server) aboutPage(w http.ResponseWriter, request *http.Request) {
 		sources = append(sources, view)
 	}
 	s.render(w, "about.html", map[string]any{
-		"Page": pageData{Title: "About", HostName: s.cfg.HostName, Now: s.clock.Now(), Version: s.version,
-			Sources: s.sourceViews(request), Nav: "", Location: s.cfg.Location},
+		"Page": s.page("About", s.clock.Now()),
 		"Data": aboutPageData{Uptime: s.clock.Now().Sub(s.startedAt), Settings: s.settings(),
 			Notify: s.notificationView(), Sources: sources, Tables: sizes},
 	})

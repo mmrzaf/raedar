@@ -123,7 +123,7 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if err := discoverer.Load(ctx); err != nil {
 		return err
 	}
-	aggregator := aggregate.New(st, accesslog.SourceName, logger, clock.System())
+	aggregator := aggregate.New(st, accesslog.SourceName, logger, clock.System(), cfg.Retention.Minute)
 	accessLog := accesslog.New(accesslog.Options{
 		Path:       cfg.Docker.AccessLogPath,
 		DockerHost: cfg.Docker.Host,
@@ -283,6 +283,10 @@ func databaseWritable(ctx context.Context, samples sampleReader, now time.Time) 
 	return err == nil && sample != nil && now.Sub(sample.TS) <= maxSampleAge
 }
 
+// rollupQueueCheck is how often maintenance looks for queued hours between
+// the hourly rollups.
+const rollupQueueCheck = 5 * time.Minute
+
 // maintenanceHour is the local hour of the daily retention.
 const maintenanceHour = 3
 
@@ -291,7 +295,16 @@ const maintenanceHour = 3
 func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logger *slog.Logger, notification *notify.Notifier) error {
 	composer := digest.New(st, cfg, logger, clock.System())
 	now := time.Now().UTC()
+	// Hours the access log catches up on are queued as it writes them, and
+	// the hours since the newest hourly row are queued here, for the hour
+	// Raedar stopped in. The rollup runs at every hour, and in between
+	// whenever a check finds queued hours, so they reach the hourly views
+	// within minutes. The first check is at once.
+	if err := st.QueueUnrolledHours(ctx, now, cfg.Retention.Minute); err != nil {
+		logger.Error("queue unrolled hours failed", slog.String("error", err.Error()))
+	}
 	nextRollup := nextRollupTime(now, cfg.Location)
+	nextQueueCheck := now
 	nextRetention := nextTimeOfDay(now, cfg.Location, maintenanceHour, 0)
 	var nextDigest time.Time
 	if cfg.Notify.DigestAt != nil {
@@ -299,6 +312,9 @@ func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logge
 	}
 	for {
 		wait := nextRollup.Sub(now)
+		if nextQueueCheck.Before(now.Add(wait)) {
+			wait = nextQueueCheck.Sub(now)
+		}
 		if nextRetention.Before(now.Add(wait)) {
 			wait = nextRetention.Sub(now)
 		}
@@ -311,13 +327,22 @@ func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logge
 		case <-time.After(wait):
 		}
 		now = time.Now().UTC()
+		if !now.Before(nextQueueCheck) {
+			pending, err := st.RollupPending(ctx)
+			if err != nil {
+				logger.Error("rollup queue check failed", slog.String("error", err.Error()))
+			} else if pending {
+				nextRollup = now
+			}
+			nextQueueCheck = now.Add(rollupQueueCheck)
+		}
 		if !now.Before(nextRollup) {
-			if err := st.Rollup(ctx, now, cfg.Location); err != nil {
+			if hours, err := st.Rollup(ctx, now, cfg.Location, cfg.Retention.Minute); err != nil {
 				logger.Error("hourly rollup failed", slog.String("error", err.Error()))
 			} else if err := st.ComputeBaselines(ctx, cfg.Location, cfg.Rules.ErrorsMinRequests, now); err != nil {
 				logger.Error("baseline computation failed", slog.String("error", err.Error()))
 			} else {
-				logger.Debug("hourly rollup done")
+				logger.Debug("hourly rollup done", slog.Int("hours", hours))
 			}
 			nextRollup = nextRollupTime(now, cfg.Location)
 		}

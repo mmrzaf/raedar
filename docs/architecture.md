@@ -73,7 +73,7 @@ flowchart LR
 | systemd units | every 60 seconds |
 | TLS checks | every 6 hours per domain (with jitter), and right after a new domain appears |
 | Rule evaluation | every 60 seconds, 15 seconds after the minute boundary; it also reads the aggregator's buckets that are not written yet |
-| Hourly rollup | every local hour at :05, recomputing the last 3 complete local hours |
+| Hourly rollup | every local hour at :05, recomputing the last 3 complete local hours and every queued hour: hours the access log wrote late, and at startup the hours since the newest hourly row; queued hours are rolled up within 5 minutes |
 | Baselines | after each hourly rollup |
 | Retention cleanup | once a day |
 | Digest | once a day at `RAEDAR_DIGEST_AT` |
@@ -84,8 +84,9 @@ flowchart LR
 1. The ingester reads access log lines as Traefik writes them.
 2. Each line is added to an in-memory bucket for its route and minute, and to a bucket for its route, 10-minute window, method and normalized path.
 3. Fifteen seconds after each minute boundary, the aggregator writes the content accumulated since the previous flush with additive upserts (`requests = requests + new`, histograms added bucket by bucket). The reader position (file offset or last log timestamp) is saved in the same transaction, so a restart neither loses nor double-counts lines.
-4. Buckets stay open for 5 minutes after their minute ends. Lines that arrive late, for example because Traefik buffers its access log, are added to the right minute by a later upsert.
-5. The rules engine reads the last complete minutes from the database and from the aggregator's current state.
+4. Every line counts in its own minute, however late it is read: after downtime, the backlog lands minute by minute where it happened, not as one spike. A line older than minute retention is dropped and counted in a gap event. Buckets stay in memory for 5 minutes after their minute ends, so lines Traefik writes slightly out of order join them before they are written for good.
+5. While a backlog is read, the aggregator writes whenever 20,000 buckets have unwritten content instead of waiting for the next minute, so memory and transactions stay bounded. A minute older than the rollup's window is queued in `rollup_pending` in the same transaction, and the next rollup recomputes its local hour.
+6. The rules engine reads the last complete minutes from the database and from the aggregator's current state.
 
 Container, host and systemd samples are written directly by their collectors once per interval.
 
@@ -121,7 +122,7 @@ Only PostgreSQL is required. Every other source can be missing or failing, and R
 
 The state of each source (ok, degraded, unavailable, last error) is shown in the UI. A source that fails after having worked opens a `raedar.source` incident.
 
-If PostgreSQL becomes unreachable while running, the aggregator keeps up to 30 minutes of buckets in memory and writes them when the database returns. Beyond that, the oldest buckets are dropped and the gap is recorded as an event.
+If PostgreSQL becomes unreachable while running, the aggregator keeps its buckets in memory and retries the write. When 20,000 buckets are waiting, the access log stops reading until the database returns; the lines stay in the file, which Raedar keeps open across rotation, and are read then.
 
 ## Resource budget
 

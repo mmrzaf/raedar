@@ -4,6 +4,93 @@ All notable changes to Raedar are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0] - 2026-12-17
+
+### Changed
+
+- **One live screen.** The UI is one page instead of ten. The host and every
+  app are rows that open in place into a panel with tabs: *Now* (charts,
+  paths, events, containers, logs), *Patterns* and *Compare*. Beside them, a
+  column holds what needs attention, the events, and the resolved incidents,
+  silences and deliveries. The top line says in one sentence how the host is.
+  The screen refreshes its rows and column every 30 seconds without a reload,
+  so an open panel, a zoom or a live log stream stays put.
+- **The state is in the URL.** `/?app=shop&range=24h`,
+  `/?host=1&view=patterns` and `/?incident=812` open that state directly; the
+  back button walks through it. An incident opens its app over the hour around
+  it, with the incident's details, page state and deliveries at the head of the
+  panel. Notifications link to `/?incident=<id>`.
+- **The 1.0 pages redirect** to the same state, keeping their range:
+  `/apps/{app}`, `/host`, `/compare`, `/patterns`, `/incidents/{id}`, and
+  `/events`, `/silences` and `/deliveries` to the alerts column. Links in
+  notifications already sent keep working.
+- **What Raedar tracks.** Compose services, containers labelled `raedar.app`,
+  and standalone containers with restart policy `always` or `unless-stopped`.
+  A `docker run` by hand or the build and job containers of deploy tools no
+  longer become apps.
+- **A deploy is one event.** The containers it stopped, removed and started
+  and the health checks they passed are stored as its steps (`events.parent_id`)
+  and folded under it. Steps belong to the deployed slot only. A crash, an
+  out-of-memory kill or an unhealthy check stays an event of its own.
+- **Deploy titles.** A redeploy of the same tag reads `shop:1.4 rebuilt
+  (abc123 → def456)` instead of `shop:1.4 → shop:1.4`. A crash names its
+  signal: `exit code 137 (SIGKILL)`.
+- **Charts tell how much a value rests on.** A 5xx rate or a percentile carries
+  the number of requests behind it, so the readout shows `1 of 1` next to a
+  `100 %` spike. `/api/series` answers `[timestamp, value, requests]` for those
+  metrics.
+- **Chart marks.** App charts mark deploys and recreates as dashed lines,
+  crashes and warnings as coloured lines and incidents as shaded spans, and the
+  readout names a mark near the pointer.
+- **Compare** draws the combination as a shaded backdrop behind the apps, and
+  opens from an app with its group, or else the busiest other apps.
+- **Paths** sum each method and pattern across an app's routes, show counts
+  with their share, and sort by 5xx, then requests. Date and token segments in
+  paths, such as release directories, become `:date` and `:token`, so a deploy
+  no longer creates new patterns. `/api/paths` answers the same rows.
+- **Heatmap scale.** With 40 cells or more the colour ramp spans the 5th to the
+  95th percentile, so one outlying hour does not wash out the week.
+- **CPU** reads in cores with two significant digits (`0.042 cores`) instead
+  of `0.00 cores`.
+- **Honest summaries.** The host strip says "no certificates checked" or "no
+  systemd units" instead of calling them fine, and the traffic sparkline comes
+  from minute data, so it includes the current hour.
+- `RAEDAR_TZ=Local` is refused at startup: PostgreSQL cannot use it, and the
+  local hours would silently differ from the host's.
+
+### Fixed
+
+- **Crashes were recorded as stops.** Newer Docker daemons no longer send the
+  top-level `id`, `status` and `from` of an event (API 1.57 has none of them;
+  1.46 still had them), so every event was anonymous and one container's stop
+  could mark another's crash as intentional. Events are read from their actor
+  now, which every supported API version sends.
+- **Catching up after downtime lumped the backlog into one minute.** Every
+  line now counts in its own minute, however late it is read. A line older
+  than minute retention is counted in a gap event instead.
+- **Lines were lost when the log rotated while Raedar was stopped.** Raedar
+  now finds the rotated file by its inode, reads it to its end, then any later
+  rotated files, then the current file. A gap event says when the rotated file
+  was gone. A saved position also checks the file's first bytes, so a new file
+  that the filesystem gave the old file's inode is read from its start instead
+  of from the old offset.
+- **Late hours never reached the hourly views.** Minutes written for hours
+  older than the rollup's window are queued in the same transaction
+  (`rollup_pending`), and the rollup recomputes those hours within 5 minutes.
+- **The hour Raedar stopped in was never rolled up** after a downtime longer
+  than three hours. At startup, the hours since the newest hourly row are
+  queued too.
+- **The aggregator dropped data while PostgreSQL was down.** It now waits:
+  when 20,000 buckets are unwritten, the access log stops reading until the
+  database is back. Catch-up writes in bounded batches.
+- An app page listed a domain once per route.
+
+### Upgrading
+
+Migration `0002` adds `rollup_pending` and `events.parent_id`; it runs at
+startup. Deployers who relied on plain `docker run` containers showing up as
+apps should give them a restart policy or a `raedar.app` label.
+
 ## [1.0.2] - 2026-11-17
 
 ### Fixed

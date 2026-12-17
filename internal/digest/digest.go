@@ -308,12 +308,16 @@ func sortedIncidents(open map[store.IncidentKey]store.Incident) []store.Incident
 // subjectName returns the app name of an incident, the configured
 // display name for its subject, or the subject itself.
 func (c *Composer) subjectName(incident store.Incident) string {
-	details := map[string]any{}
-	if len(incident.Details) > 0 {
-		_ = json.Unmarshal(incident.Details, &details)
+	var details struct {
+		App string `json:"app"`
 	}
-	if name, ok := details["app"].(string); ok && name != "" {
-		return name
+	if len(incident.Details) > 0 {
+		if err := json.Unmarshal(incident.Details, &details); err != nil {
+			c.logger.Warn("read incident details", "incident", incident.ID, "error", err)
+		}
+	}
+	if details.App != "" {
+		return details.App
 	}
 	if name := c.cfg.SubjectNames.Display(incident.Subject); name != "" && name != incident.Subject {
 		return name

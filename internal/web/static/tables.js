@@ -1,6 +1,8 @@
 // Client-side sorting for the data tables. Clicking a column header sorts the
 // rows; clicking it again reverses the order. The order is kept for the
-// session so that the overview's automatic reload does not lose it.
+// session, so a panel opened again or reloaded keeps it. A table
+// with data-limit shows that many rows, in the current order, until the
+// reader asks for all of them.
 
 const EMPTY = new Set(["", "—", "–", "-", "never"]);
 const DURATION = { ms: 0.001, s: 1, min: 60, h: 3600, d: 86400, day: 86400, days: 86400 };
@@ -69,7 +71,7 @@ function compare(left, right, direction) {
 }
 
 function storageKey(table, index) {
-  return `raedar-sort:${location.pathname}:${table.dataset.table || index}`;
+  return `raedar-sort:${table.dataset.table || index}`;
 }
 
 function remember(table, index, state) {
@@ -90,10 +92,39 @@ function recall(table, index) {
   }
 }
 
+// limitRows hides the rows past the table's data-limit and adds the button
+// that shows them. It returns the function that reapplies the limit after the
+// rows were reordered.
+function limitRows(table) {
+  const limit = Number(table.dataset.limit);
+  const body = table.tBodies[0];
+  if (!Number.isInteger(limit) || limit <= 0 || !body || body.rows.length <= limit) return () => {};
+  let expanded = false;
+  const total = body.rows.length;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "table-more";
+  const apply = () => {
+    [...body.rows].forEach((row, position) => { row.hidden = !expanded && position >= limit; });
+    button.textContent = expanded ? `Show the first ${limit}` : `Show all ${total}`;
+    button.setAttribute("aria-expanded", String(expanded));
+  };
+  button.addEventListener("click", () => {
+    expanded = !expanded;
+    apply();
+  });
+  (table.closest(".table-wrap") || table).after(button);
+  apply();
+  return apply;
+}
+
 function install(table, index) {
+  if (table.dataset.installed) return;
+  table.dataset.installed = "true";
   const header = table.tHead?.rows[0];
   const body = table.tBodies[0];
-  if (!header || !body || header.cells.length === 0 || body.rows.length === 0) return;
+  const relimit = limitRows(table);
+  if (!table.hasAttribute("data-sortable") || !header || !body || header.cells.length === 0 || body.rows.length === 0) return;
 
   const rows = [...body.rows].map((row, order) => ({ row, order }));
   const columns = [...header.cells];
@@ -113,6 +144,7 @@ function install(table, index) {
       return result || left.order - right.order;
     });
     body.replaceChildren(...decorated.map((entry) => entry.row));
+    relimit();
     columns.forEach((cell, cellIndex) => {
       if (cell.classList.contains("sortable")) {
         cell.setAttribute("aria-sort", cellIndex === column ? (direction === "asc" ? "ascending" : "descending") : "none");
@@ -144,6 +176,6 @@ function install(table, index) {
   }
 }
 
-export function setupTables() {
-  [...document.querySelectorAll("table[data-sortable]")].forEach((table, index) => install(table, index));
+export function setupTables(root) {
+  [...root.querySelectorAll("table[data-sortable], table[data-limit]")].forEach((table, index) => install(table, index));
 }

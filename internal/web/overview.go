@@ -5,17 +5,38 @@ import (
 	"encoding/json"
 	"net/http"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/rules"
+	"github.com/mmrzaf/raedar/internal/source/accesslog"
+	"github.com/mmrzaf/raedar/internal/source/containers"
+	"github.com/mmrzaf/raedar/internal/source/host"
+	"github.com/mmrzaf/raedar/internal/source/probe"
+	"github.com/mmrzaf/raedar/internal/source/systemd"
+	"github.com/mmrzaf/raedar/internal/source/tlscheck"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
 // sourceView is one source dot in the top bar.
 type sourceView struct {
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	LastError string `json:"last_error"`
+	Name      string    `json:"name"`
+	Label     string    `json:"label"`
+	Status    string    `json:"status"`
+	LastError string    `json:"last_error"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// sourceLabels name the sources for people.
+var sourceLabels = map[string]string{
+	accesslog.SourceName:  "Traefik access log",
+	discovery.SourceName:  "Docker discovery",
+	containers.SourceName: "Container stats",
+	host.SourceName:       "Host metrics",
+	systemd.SourceName:    "systemd units",
+	tlscheck.SourceName:   "Certificate checks",
+	probe.SourceName:      "Probes",
 }
 
 // incidentView is one open incident.
@@ -115,19 +136,22 @@ type summaryView struct {
 	Detail string    `json:"detail"`
 }
 
-// overviewData is everything the overview page and its API show.
+// overviewData is the live part of the screen: status, host, apps, open
+// incidents and recent events, and the overview API.
 type overviewData struct {
-	Summary   summaryView    `json:"summary"`
-	HostName  string         `json:"host_name"`
-	Now       time.Time      `json:"now"`
-	Version   string         `json:"version"`
-	Sources   []sourceView   `json:"sources"`
-	Incidents []incidentView `json:"incidents"`
-	Host      *hostView      `json:"host"`
-	Apps      []appView      `json:"apps"`
-	Certs     []certView     `json:"certs"`
-	Units     []unitView     `json:"units"`
-	Events    []eventView    `json:"events"`
+	Summary  summaryView  `json:"summary"`
+	HostName string       `json:"host_name"`
+	Now      time.Time    `json:"now"`
+	Version  string       `json:"version"`
+	Sources  []sourceView `json:"sources"`
+	// DownSources are the sources that are not ok, listed with the incidents.
+	DownSources []sourceView   `json:"-"`
+	Incidents   []incidentView `json:"incidents"`
+	Host        *hostView      `json:"host"`
+	Apps        []appView      `json:"apps"`
+	Certs       []certView     `json:"certs"`
+	Units       []unitView     `json:"units"`
+	Events      []eventView    `json:"events"`
 }
 
 // overviewEvents is how many recent events the overview lists.
@@ -146,12 +170,27 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A failed source opens an incident and is down at the same time; it is
+	// listed once, as the incident, with the source's name and last error.
+	sources := make(map[string]sourceView, len(data.Sources))
+	for _, source := range data.Sources {
+		sources[source.Name] = source
+	}
+	covered := make(map[string]bool)
 	for _, incident := range open {
-		data.Incidents = append(data.Incidents, incidentView{
+		view := incidentView{
 			ID: incident.ID, Rule: incident.Rule, Subject: s.cfg.SubjectNames.Display(incident.Subject),
-			App: incidentApp(incident), Severity: incident.Severity, Summary: incident.Summary,
+			App: s.incidentApp(incident), Severity: incident.Severity, Summary: incident.Summary,
 			OpenedAt: incident.OpenedAt, Duration: now.Sub(incident.OpenedAt),
-		})
+		}
+		if source, ok := sources[incident.Subject]; ok && incident.Rule == rules.RuleSourceFailed {
+			covered[source.Name] = true
+			view.Subject = source.Label
+			if source.LastError != "" {
+				view.Summary += ": " + source.LastError
+			}
+		}
+		data.Incidents = append(data.Incidents, view)
 	}
 	sort.Slice(data.Incidents, func(i, j int) bool {
 		if data.Incidents[i].Severity != data.Incidents[j].Severity {
@@ -171,18 +210,17 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	if data.Units, err = s.unitViews(ctx); err != nil {
 		return nil, err
 	}
-	data.Summary = summarize(data.Incidents, data.Apps)
+	for _, source := range data.Sources {
+		if source.Status != store.StatusOK && !covered[source.Name] {
+			data.DownSources = append(data.DownSources, source)
+		}
+	}
+	data.Summary = summarize(data.Incidents, data.Apps, data.DownSources)
 	events, err := s.store.LatestEvents(ctx, overviewEvents)
 	if err != nil {
 		return nil, err
 	}
-	for _, event := range events {
-		view := eventView{TS: event.TS, Kind: event.Kind, Severity: event.Severity, Title: event.Title, Subject: s.cfg.SubjectNames.Display(event.Subject)}
-		if event.AppID != nil {
-			view.App = s.appName(model, *event.AppID)
-		}
-		data.Events = append(data.Events, view)
-	}
+	data.Events = s.eventViews(model, events)
 	return data, nil
 }
 
@@ -199,14 +237,21 @@ func (s *Server) appName(model *discovery.Model, id int64) string {
 	return ""
 }
 
-// incidentApp returns the app name of an incident.
-func incidentApp(incident store.Incident) string {
-	details := map[string]any{}
-	if len(incident.Details) > 0 {
-		_ = json.Unmarshal(incident.Details, &details)
+// incidentApp returns the app name an incident's details carry. Raedar writes
+// the details itself, so details it cannot read are a bug: logged, and the
+// incident shown without an app.
+func (s *Server) incidentApp(incident store.Incident) string {
+	if len(incident.Details) == 0 {
+		return ""
 	}
-	name, _ := details["app"].(string)
-	return name
+	var details struct {
+		App string `json:"app"`
+	}
+	if err := json.Unmarshal(incident.Details, &details); err != nil {
+		s.logger.Warn("read incident details", "incident", incident.ID, "error", err)
+		return ""
+	}
+	return details.App
 }
 
 // hostView gathers the host strip.
@@ -261,7 +306,7 @@ func percentOf(part, total int64) float64 {
 }
 
 // summarize builds the headline from the open incidents and the apps.
-func summarize(incidents []incidentView, apps []appView) summaryView {
+func summarize(incidents []incidentView, apps []appView, down []sourceView) summaryView {
 	critical, warnings := 0, 0
 	for _, incident := range incidents {
 		if incident.Severity == store.SeverityCritical {
@@ -271,16 +316,32 @@ func summarize(incidents []incidentView, apps []appView) summaryView {
 		}
 	}
 	detail := plural(len(apps), "app") + " monitored"
+	if len(down) > 0 {
+		detail = "Raedar is not collecting everything · " + detail
+	}
 	switch {
 	case critical > 0:
 		return summaryView{State: healthCritical, Title: plural(critical, "critical incident") + " open", Detail: detail}
 	case warnings > 0:
 		return summaryView{State: healthWarning, Title: plural(warnings, "incident") + " open", Detail: detail}
 	}
+	var attention []string
 	for _, app := range apps {
 		if app.Status != healthOK {
-			return summaryView{State: healthWarning, Title: "An app needs attention", Detail: detail}
+			attention = append(attention, app.Name)
 		}
+	}
+	switch {
+	case len(attention) == 1:
+		return summaryView{State: healthWarning, Title: attention[0] + " needs attention",
+			Detail: "a container is stopped or unhealthy · " + detail}
+	case len(attention) > 1:
+		return summaryView{State: healthWarning, Title: plural(len(attention), "app") + " need attention: " + strings.Join(attention, ", "),
+			Detail: "containers are stopped or unhealthy · " + detail}
+	case len(down) == 1:
+		return summaryView{State: healthWarning, Title: down[0].Label + " " + down[0].Status, Detail: detail}
+	case len(down) > 1:
+		return summaryView{State: healthWarning, Title: plural(len(down), "source") + " need attention", Detail: detail}
 	}
 	return summaryView{State: healthOK, Title: "All systems normal", Detail: detail}
 }
@@ -328,7 +389,7 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 		return nil, err
 	}
 	sparkFrom := store.TruncateLocalHour(now, s.cfg.Location).Add(-23 * time.Hour)
-	hourly, err := s.store.AppHourlyRequests(ctx, sparkFrom)
+	hourly, err := s.store.AppHourlyRequests(ctx, sparkFrom, s.cfg.Location)
 	if err != nil {
 		return nil, err
 	}
@@ -522,7 +583,7 @@ func mean(values []float64) float64 {
 	return total / float64(len(values))
 }
 
-// overviewAPI returns everything on the overview page.
+// overviewAPI returns the live part of the screen.
 func (s *Server) overviewAPI(w http.ResponseWriter, request *http.Request) {
 	data, err := s.loadOverview(request.Context())
 	if err != nil {
@@ -533,46 +594,22 @@ func (s *Server) overviewAPI(w http.ResponseWriter, request *http.Request) {
 	writeJSON(w, data)
 }
 
-// overviewPage renders the overview.
-func (s *Server) overviewPage(w http.ResponseWriter, request *http.Request) {
-	data, err := s.loadOverview(request.Context())
-	if err != nil {
-		s.logger.Error("overview page", "error", err)
-		http.Error(w, "cannot read the overview", http.StatusInternalServerError)
-		return
-	}
-	s.render(w, "overview.html", map[string]any{
-		"Page": pageData{Title: "Overview", HostName: s.cfg.HostName, Now: s.clock.Now(), Version: s.version,
-			Sources: data.Sources, Nav: "overview", Location: s.cfg.Location},
-		"Overview": data,
-	})
-}
-
-// sourceList returns the state of every source, ending with the database,
-// which is working whenever the page can be built at all.
+// sourceList returns the state of every source.
 func (s *Server) sourceList(ctx context.Context) ([]sourceView, error) {
 	states, err := s.store.SourceStates(ctx)
 	if err != nil {
 		return nil, err
 	}
-	views := make([]sourceView, 0, len(states)+1)
+	views := make([]sourceView, 0, len(states))
 	for _, state := range states {
-		view := sourceView{Name: state.Source, Status: state.Status}
+		view := sourceView{Name: state.Source, Label: sourceLabels[state.Source], Status: state.Status, UpdatedAt: state.UpdatedAt}
+		if view.Label == "" {
+			view.Label = state.Source
+		}
 		if state.LastError != nil {
 			view.LastError = *state.LastError
 		}
 		views = append(views, view)
 	}
-	return append(views, sourceView{Name: "database", Status: store.StatusOK}), nil
-}
-
-// sourceViews returns the sources for the top bar. A failure leaves the bar
-// empty rather than failing the page.
-func (s *Server) sourceViews(request *http.Request) []sourceView {
-	views, err := s.sourceList(request.Context())
-	if err != nil {
-		s.logger.Warn("read source states", "error", err)
-		return nil
-	}
-	return views
+	return views, nil
 }

@@ -22,7 +22,7 @@ Raedar needs these fields, which Traefik includes by default: `time`, `StartUTC`
 
 | Mode | When | How |
 |---|---|---|
-| File | `RAEDAR_ACCESSLOG_PATH` is set | Raedar follows the file like `tail -F`. It detects rotation by inode change (rename-and-create) and by size shrinking (copy-truncate), and finishes reading the old file before switching. The inode and offset are saved with every flush, and reading resumes from them after a restart. If the saved inode no longer exists, reading starts at the end of the current file. |
+| File | `RAEDAR_ACCESSLOG_PATH` is set | Raedar follows the file like `tail -F`. It detects rotation by inode change (rename-and-create) and by size shrinking (copy-truncate), and finishes reading the old file before switching. The inode, the offset and a checksum of the file's first 256 bytes are saved with every flush, and reading resumes from them after a restart; the checksum tells a new file from the old one when the filesystem gave it the old file's inode. If the file was rotated while Raedar was stopped, it finds the rotated file by its inode and checksum next to the access log (such as `access.log.1`), reads it from the saved offset, then any later rotated files, then the current file from its start. If the rotated file is gone or compressed, reading starts at the beginning of the current file and a gap event records that lines were lost. Only a first start, with no saved position, begins at the end of the file. |
 | Container output | `RAEDAR_ACCESSLOG_PATH` is not set | Raedar follows the Traefik container's output through the Docker logs API with timestamps. It keeps lines that parse as access log entries (they have `DownstreamStatus`) and skips Traefik's own log lines. The timestamp of the last processed line is saved with every flush, and reading resumes after it. |
 
 ### From line to measurement
@@ -51,7 +51,8 @@ Paths are reduced to patterns so that `/orders/123` and `/orders/456` count as o
    | only digits | `:n` |
    | a UUID | `:uuid` |
    | 16 or more hex characters | `:hex` |
-   | 24 or more characters mixing letters and digits (tokens, hashes, base64) | `:token` |
+   | a `YYYY-MM-DD` date, alone or followed by a time (release and backup folders) | `:date` |
+   | 24 or more characters mixing letters and digits (tokens, hashes, base64), or 8 or more characters at least half of them digits | `:token` |
 
 3. A last segment with a static file extension (`js`, `mjs`, `css`, `map`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `woff`, `woff2`, `ttf`) becomes `*.<ext>`, so hashed asset names collapse.
 4. Paths deeper than 6 segments keep the first 6 and end in `/…`.
@@ -133,7 +134,7 @@ When the system D-Bus socket is mounted, Raedar reads systemd state through `org
 
 Reading unit state over D-Bus needs no privileges, so Raedar runs as an unprivileged user and cannot start, stop or change units. Units matching `RAEDAR_SYSTEMD_IGNORE` are skipped.
 
-A unit entering or leaving the `failed` state is recorded as an event. Timers are shown on the host page with their last result.
+A unit entering or leaving the `failed` state is recorded as an event. The host's panel lists the units with their state and last result.
 
 ## TLS
 
@@ -155,7 +156,7 @@ The connection goes to Traefik directly (`RAEDAR_TLS_CHECK_ADDR`, detected autom
 
 Optional (`RAEDAR_PROBES=on`) and separate from the passive access-log data. The access log shows what users did; it cannot tell whether an idle application is up. An active check can.
 
-- **What is checked.** One `GET` per HTTP route that Raedar discovered from Docker labels, has TLS and an exact hostname (no regex or wildcard hosts). Routes whose rule needs headers, query parameters, a client IP or a non-GET method are not checked, and the app page says why for each route that is skipped.
+- **What is checked.** One `GET` per HTTP route that Raedar discovered from Docker labels, has TLS and an exact hostname (no regex or wildcard hosts). Routes whose rule needs headers, query parameters, a client IP or a non-GET method are not checked, and the app's panel says why for each route that is skipped.
 - **Where it goes.** Every request is sent to Traefik's HTTPS address (`RAEDAR_TLS_CHECK_ADDR` or the detected one), with the route's hostname as `Host` and TLS server name. The hostname is never resolved or dialled, so a label cannot make Raedar connect to another host. Redirects are not followed, no cookies or credentials are sent (only a `raedar-probe/<version>` user agent), the body is not read, and the certificate is verified.
 - **Path.** The path of a `Path` / `PathPrefix` matcher in the rule, else `RAEDAR_PROBE_PATH` (`/`); label `raedar.probe.path` overrides both.
 - **Verdict per check.** `healthy`: the status is expected. By default every status below 500 is healthy, so a protected route answering 401 or 403, or a redirect, counts as alive; `raedar.probe.expect=200-299` tightens it. `unhealthy`: the route answered with an unexpected status (5xx by default). `unreachable`: no answer, such as a timeout, a connection or a TLS failure. `unknown`: too little evidence (a new route with fewer than 3 consecutive failures, or no check yet).
@@ -163,4 +164,4 @@ Optional (`RAEDAR_PROBES=on`) and separate from the passive access-log data. The
 - **Bounds.** One check per route per `RAEDAR_PROBE_INTERVAL` (at least 15 s), spread over the interval, at most `RAEDAR_PROBE_CONCURRENCY` at once (at most 16), each limited by `RAEDAR_PROBE_TIMEOUT`.
 - **Raedar's own network.** Before each round Raedar opens a TCP connection to Traefik. If that fails no verdicts change and the `probe` source is reported unavailable; a Raedar-side problem does not become an incident for every route.
 - **Keeping checks out of traffic numbers.** The checks pass through Traefik, so they appear in its access log. Raedar skips log lines whose `User-Agent` starts with `raedar-probe/`, but Traefik logs that header only when told to: add `--accesslog.fields.headers.names.User-Agent=keep` (static configuration `accessLog.fields.headers.names.User-Agent: keep`). Without it the checks are counted as requests by the passive analytics.
-- **History.** Outcomes are counted per minute and rolled up per hour; the app page shows the share of healthy checks in the selected range, labelled as synthetic.
+- **History.** Outcomes are counted per minute and rolled up per hour; the app's panel shows the share of healthy checks in the selected range, labelled as synthetic.

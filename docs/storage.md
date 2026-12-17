@@ -17,7 +17,7 @@ Raedar stores everything in its own PostgreSQL database. Most Docker + Traefik h
 | `containers` | `docker_id` (primary key), `slot_id`, `name`, `image_ref`, `image_id`, `created_at`, `started_at`, `removed_at` |
 | `routes` | `id`, `name` (unique, `name@provider`), `app_id`, `kind` (`http`, `tcp`), `rule`, `domains` (text[]), `tls`, `passthrough`, `origin` (`labels`, `accesslog`), `first_seen`, `last_seen` |
 | `peers` | `name` (primary key), `last_heartbeat` |
-| `source_state` | `source` (primary key), `position` (jsonb: inode and offset, or last log timestamp), `status`, `last_error`, `updated_at` |
+| `source_state` | `source` (primary key), `position` (jsonb: inode, offset and a checksum of the file's first bytes, or last log timestamp), `status`, `last_error`, `updated_at` |
 
 ### Measurements
 
@@ -53,7 +53,8 @@ These hold synthetic checks only and are separate from `route_minute`, which des
 | `units` | Current state of the systemd units Raedar has seen; units not seen for 7 days are dropped: `name`, `active_state`, `sub_state`, `result`, `exit_status`, `since`, `last_seen` |
 | `certs` | Latest check per domain: `domain`, `route_id`, `checked_at`, `status`, `not_after`, `issuer`, `subject`, `sans`, `error` |
 | `baselines` | `route_id`, `hour_of_day` (0–23 in `RAEDAR_TZ`), `error_rate`, `p95_ms`, `days_used`, `computed_at` |
-| `events` | `id`, `ts`, `kind`, `severity`, `app_id`, `slot_id`, `route_id`, `subject`, `title`, `data` (jsonb) |
+| `events` | `id`, `ts`, `kind`, `severity`, `app_id`, `slot_id`, `route_id`, `subject`, `title`, `data` (jsonb), `parent_id` (the deploy a container step belongs to) |
+| `rollup_pending` | `ts`: the 15-minute slots whose local hour the next rollup recomputes; 15 minutes so that zones with half-hour offsets map exactly |
 | `incidents` | `id`, `rule`, `subject`, `app_id`, `slot_id`, `route_id`, `severity`, `opened_at`, `resolved_at`, `one_shot`, `summary`, `details` (jsonb) |
 | `deliveries` | `id`, `incident_id`, `kind` (`opened`, `escalated`, `resolved`, `digest`, `test`), `channel`, `created_at`, `sent_at`, `attempts`, `status`, `error` |
 | `schema_migrations` | applied migration versions |
@@ -69,7 +70,7 @@ Percentiles are computed in Go from the summed histogram.
 
 ## Rollups
 
-Every local hour at :05, Raedar recomputes the hourly tables for the last 3 complete local hours from the minute tables and replaces those rows. Recomputing more than one hour absorbs late access log lines and restarts. At startup, hourly rows that do not start on a local hour boundary of the configured zone (after changing `RAEDAR_TZ`, or from before hours followed the zone) are rebuilt from the minute tables for as far back as those still exist; older rows stay as they are.
+Every local hour at :05, Raedar recomputes the hourly tables for the last 3 complete local hours from the minute tables and replaces those rows. Access log minutes written for older hours, as after downtime, are queued in `rollup_pending` in the same transaction as the minutes themselves; the rollup recomputes their local hours too, as long as minute retention still holds them, and clears the queue in its own transaction. At startup Raedar also queues every hour after the newest hourly row, such as the hour it stopped in, which was written live and would otherwise fall out of the recomputed window during a long downtime. It checks the queue at startup and every 5 minutes and rolls up as soon as hours wait, so a catch-up reaches the hourly views without waiting for the next hour. At startup, hourly rows that do not start on a local hour boundary of the configured zone (after changing `RAEDAR_TZ`, or from before hours followed the zone) are rebuilt from the minute tables for as far back as those still exist; older rows stay as they are.
 
 Rollups use:
 

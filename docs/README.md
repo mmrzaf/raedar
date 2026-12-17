@@ -9,7 +9,7 @@
 | [Storage](storage.md) | Database tables, histograms, rollups, baselines, retention and size. |
 | [Alerts](alerts.md) | Incidents, baselines, every rule, severity, messages, the digest, heartbeats. |
 | [Notifications](notifications.md) | Telegram, SMS (generic HTTP), webhooks, routing and delivery. |
-| [User interface](ui.md) | Every page and the JSON API. |
+| [User interface](ui.md) | The screen, its panels and the JSON API. |
 | [Configuration](configuration.md) | All environment variables, labels and commands. |
 | [Deployment](deployment.md) | Installing Raedar on a Docker + Traefik host, step by step. |
 | [Security](security.md) | What Raedar accesses and keeps, and how to expose it safely. |

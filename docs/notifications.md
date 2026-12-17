@@ -98,7 +98,7 @@ Body:
   "host": "host-1",
   "kind": "incident.opened",
   "sent_at": "2026-10-19T14:34:15Z",
-  "url": "https://raedar.example.com/incidents/812",
+  "url": "https://raedar.example.com/?incident=812",
   "incidents": [
     {
       "id": 812,
@@ -134,7 +134,7 @@ in PostgreSQL, a restart does not lose a held page.
 
 | Kind | Created by | Scope |
 |---|---|---|
-| `maintenance_window` | the Silences page | a rule, a subject, or both; at least one is required, so a silence never covers everything |
+| `maintenance_window` | the silences in the alerts column | a rule, a subject, or both; at least one is required, so a silence never covers everything |
 | `one_shot_mute` | Telegram `mute` | one (rule, subject), or the one of the replied-to page |
 | `auto_deploy` | Raedar itself | one app, for `RAEDAR_DEPLOY_SILENCE` after a deploy |
 
@@ -156,7 +156,7 @@ hours unless `RAEDAR_QUIET_PAGE_CRITICAL=false`. The incident timeline and the
 digest still show it.
 
 Expired auto-deploy silences are removed after a day, and expired one-shot
-mutes after the 30-day cap, so the Silences page stays readable.
+mutes after the 30-day cap, so the silence list in the alerts column stays readable.
 
 ### Durable pages
 
@@ -165,8 +165,8 @@ through `pending`, `announced`, `resolving` and `resolved`, or ends as
 `cancelled` when it was acked, the app disabled alerts, the episode resolved
 before it was announced, or flap policy deliberately dropped it. Silence,
 quiet hours, pager cooldown, rate limiting and transport failures only move the
-`due_at`; they never delete the obligation. The incident page shows the current
-state and the reason a page is waiting. The Deliveries page keeps the audit row
+`due_at`; they never delete the obligation. The incident's panel shows the current
+state and the reason a page is waiting. The deliveries in the alerts column keep the audit row
 for every suppression, attempt and send.
 
 ### Quiet hours
@@ -191,7 +191,7 @@ instead of a burst. Escalations and resolutions are never delayed by the
 cooldown.
 
 Held pages live in PostgreSQL. If Raedar restarts while one waits, the
-dispatcher resumes it; the `held` and `cooldown` rows on the Deliveries page
+dispatcher resumes it; the `held` and `cooldown` rows in the deliveries of the alerts column
 remain as the audit record.
 
 ### Stand-down
@@ -220,7 +220,7 @@ Durations use the configuration syntax: `30s`, `5m`, `2h`, `14d`, and a mute las
 
 ## Delivery
 
-- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot with HTTP 400 or 403, such as a chat the bot was removed from, is not retried: its page is cancelled and the reason is shown on the incident page. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible on the incident page. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
+- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot with HTTP 400 or 403, such as a chat the bot was removed from, is not retried: its page is cancelled and the reason is shown with the incident. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible with the incident. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
 - **Rate limits.** Per channel, at most `RAEDAR_RATE_LIMIT` messages per hour (30 by default) and at most `RAEDAR_SMS_RATE_LIMIT` per hour for SMS (10 by default). A page beyond the limit stays pending and goes out when the window allows it.
 - **Timeouts.** Each request has a 15-second timeout.
 - **Proxy.** `RAEDAR_OUTBOUND_PROXY` (an `http://` or `socks5://` URL) sends the outbound requests selected by `RAEDAR_OUTBOUND_PROXY_FOR` through a proxy. The setting names any of `telegram`, `sms`, `webhook` and `heartbeat`; `all` (the default) sends every request through it. A server that can reach its SMS provider directly but not Telegram sets `RAEDAR_OUTBOUND_PROXY_FOR=telegram,webhook,heartbeat`. The proxy does not affect the Docker API or PostgreSQL. This is for servers whose direct outbound access is blocked or filtered. The standard `HTTPS_PROXY` variable is ignored on purpose, so it cannot accidentally route Docker API calls through a proxy.

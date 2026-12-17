@@ -392,7 +392,15 @@ func TestEvents(t *testing.T) {
 	if want := time.Unix(0, 1725000030123456789).UTC(); !health.Time.Equal(want) {
 		t.Errorf("health event Time = %v, want %v", health.Time, want)
 	}
+	// The fixture has the shape of current daemons, without the top-level id:
+	// the container comes from the actor.
+	if health.ID != "1f8a4c2d9e7b6a5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c" {
+		t.Errorf("health event ID = %q, want the actor's container ID", health.ID)
+	}
 	die := events[3]
+	if die.ID == "" || die.ID == health.ID {
+		t.Errorf("die event ID = %q, want its own container's ID", die.ID)
+	}
 	if die.ExitCode != 137 {
 		t.Errorf("die event ExitCode = %d, want 137", die.ExitCode)
 	}

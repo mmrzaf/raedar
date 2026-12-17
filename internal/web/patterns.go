@@ -182,7 +182,7 @@ func (s *Server) patternBins(ctx context.Context, model *discovery.Model, ref se
 		unit = "count"
 	)
 	read := func(window store.Range, source store.RangeSource) error {
-		answer, err := s.series(ctx, model, ref, window, source, time.Hour)
+		answer, err := s.series(ctx, model, ref, window, source, time.Hour, false)
 		if err != nil {
 			return err
 		}
@@ -218,43 +218,31 @@ func patternPoints(points []seriesPoint) []patternBin {
 	return bins
 }
 
-// patternsPage renders the patterns page.
-func (s *Server) patternsPage(w http.ResponseWriter, request *http.Request) {
-	subjects := s.patternSubjects()
-	selected := defaultPatternSubject(subjects)
+// patternsData gathers the patterns view over the given subjects: the one
+// the request picks, else the first, with its metric and number of weeks.
+func (s *Server) patternsData(request *http.Request, subjects []patternSubject) map[string]any {
+	query := request.URL.Query()
+	// The subject itself, the app or the host, comes first.
+	selected := subjects[0]
 	for _, subject := range subjects {
-		if subject.Value() == request.URL.Query().Get("subject") {
+		if subject.Value() == query.Get("subject") {
 			selected = subject
 		}
 	}
 	metrics := patternMetricNames(selected.Kind)
-	metric := request.URL.Query().Get("metric")
+	metric := query.Get("metric")
 	if !containsString(metrics, metric) {
 		metric = metrics[0]
 	}
-	weeks := parseInt(request.URL.Query().Get("weeks"), 4)
+	weeks := parseInt(query.Get("weeks"), 4)
 	if weeks < 1 || weeks > 52 {
 		weeks = 4
 	}
 	ref := seriesRef{Kind: selected.Kind, Subject: selected.Subject, Metric: metric}
-	s.render(w, "patterns.html", map[string]any{
-		"Page": pageData{Title: "Patterns", HostName: s.cfg.HostName, Now: s.clock.Now(), Version: s.version,
-			Sources: s.sourceViews(request), Nav: "patterns", Location: s.cfg.Location},
+	return map[string]any{
 		"Subjects": subjects, "Metrics": metrics, "Subject": selected.Value(), "Metric": metric,
 		"Weeks": weeks, "Series": ref.String(),
-	})
-}
-
-// defaultPatternSubject returns the subject the patterns page shows when
-// the request does not name one. The host is the useful default for an
-// operator: CPU and memory tell the server story first.
-func defaultPatternSubject(subjects []patternSubject) patternSubject {
-	for _, subject := range subjects {
-		if subject.Kind == subjectHost {
-			return subject
-		}
 	}
-	return subjects[0]
 }
 
 // patternSubject is one choice in the patterns picker.
@@ -273,7 +261,7 @@ func (p patternSubject) Value() string {
 	return string(p.Kind) + "/" + url.PathEscape(p.Subject)
 }
 
-// patternSubjects returns the subjects the patterns page can chart.
+// patternSubjects returns every subject the patterns view can chart.
 func (s *Server) patternSubjects() []patternSubject {
 	model := s.model.Model()
 	var subjects []patternSubject

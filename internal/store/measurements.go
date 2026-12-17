@@ -47,8 +47,8 @@ type PathWindow struct {
 	Latency []int32
 }
 
-// Flush is the content of one aggregator flush: measurements, the source
-// position and any dropped-bucket events.
+// Flush is the content of one aggregator flush: measurements and the source
+// position.
 type Flush struct {
 	// Minutes are the per-minute route buckets.
 	Minutes []RouteMinute
@@ -58,14 +58,18 @@ type Flush struct {
 	Source string
 	// Position is the source's reader position as JSON; nil writes nothing.
 	Position []byte
-	// Gaps are events for measurements that were dropped.
-	Gaps []Event
 	// At is when the flush ran.
 	At time.Time
 }
 
-// FlushBuckets adds minute and window measurements to their tables, records
-// the source position and any gap events, all in one transaction.
+// pendingStep is the boundary rollup_pending rows are truncated to. Every time
+// zone offset is a multiple of it, so each row lies in one local hour.
+const pendingStep = 15 * time.Minute
+
+// FlushBuckets adds minute and window measurements to their tables and records
+// the source position, all in one transaction. Minutes older than the hours
+// the next hourly rollup recomputes queue their hour in rollup_pending, so
+// late lines reach the hourly rows and the baselines too.
 func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -76,6 +80,20 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 			s.logger.Warn("roll back flush", slog.String("error", err.Error()))
 		}
 	}()
+	// The next rollup recomputes the RollupHours local hours before it, so
+	// it covers every minute at or after flush.At minus RollupHours-1 hours.
+	covered := flush.At.Add(-(RollupHours - 1) * time.Hour)
+	pending := make(map[time.Time]bool)
+	for _, minute := range flush.Minutes {
+		if minute.TS.Before(covered) {
+			pending[minute.TS.Truncate(pendingStep)] = true
+		}
+	}
+	for ts := range pending {
+		if _, err := tx.Exec(ctx, `insert into rollup_pending (ts) values ($1) on conflict do nothing`, ts); err != nil {
+			return fmt.Errorf("queue late hour: %w", err)
+		}
+	}
 	for _, minute := range flush.Minutes {
 		latency := minute.Latency
 		if latency == nil {
@@ -125,15 +143,6 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 			set position = excluded.position, updated_at = excluded.updated_at`,
 			flush.Source, flush.Position, flush.At); err != nil {
 			return fmt.Errorf("write source position: %w", err)
-		}
-	}
-	for _, gap := range flush.Gaps {
-		if _, err := tx.Exec(ctx, `
-			insert into events (ts, kind, severity, app_id, slot_id, route_id, subject, title, data)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			gap.TS, gap.Kind, gap.Severity, gap.AppID, gap.SlotID, gap.RouteID,
-			gap.Subject, gap.Title, gap.Data); err != nil {
-			return fmt.Errorf("write gap event: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

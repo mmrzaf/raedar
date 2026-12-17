@@ -69,7 +69,7 @@ func TestAppNamePrecedence(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inspect := inspectFixture("c1", "standalone-web", tt.labels)
-			if got := identify(inspect.Name, inspect.Labels).App; got != tt.want {
+			if got := identify(inspect.Name, inspect.Labels, inspect.RestartPolicy).App; got != tt.want {
 				t.Errorf("identify().App = %q, want %q", got, tt.want)
 			}
 		})
@@ -103,7 +103,7 @@ func TestSlotKey(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			inspect := inspectFixture("c1", "standalone-web", tt.labels)
-			if got := identify(inspect.Name, inspect.Labels).SlotKey; got != tt.want {
+			if got := identify(inspect.Name, inspect.Labels, inspect.RestartPolicy).SlotKey; got != tt.want {
 				t.Errorf("identify().SlotKey = %q, want %q", got, tt.want)
 			}
 		})
@@ -272,11 +272,29 @@ func TestBuildSkipsOneOffContainers(t *testing.T) {
 	}
 }
 
+func TestBuildLeavesRunOnceContainersOutOfTheApps(t *testing.T) {
+	job := inspectFixture("c1", "interesting_meitner", nil)
+	job.RestartPolicy = "no"
+	daemon := inspectFixture("c2", "watchtower", nil)
+	daemon.RestartPolicy = "unless-stopped"
+	model := build([]docker.ContainerInspect{job, daemon}, "", "", discardLogger())
+	if _, ok := model.Apps["interesting_meitner"]; ok {
+		t.Error("a docker run container became an app")
+	}
+	if got := model.Containers["c1"]; got == nil || got.Slot != nil {
+		t.Errorf("run-once container = %+v, want it known but without a slot", got)
+	}
+	if app := model.Apps["watchtower"]; app == nil || app.Slots["watchtower"] == nil {
+		t.Errorf("apps = %v, want the standalone container Docker keeps running", model.Apps)
+	}
+}
+
 func TestIdentify(t *testing.T) {
 	tests := []struct {
-		name   string
-		labels map[string]string
-		want   identity
+		name    string
+		labels  map[string]string
+		restart string
+		want    identity
 	}{
 		{
 			name: "compose replica",
@@ -286,25 +304,58 @@ func TestIdentify(t *testing.T) {
 			want: identity{App: "shop", SlotKey: "api #2", Service: "api", Replica: 2},
 		},
 		{
-			name:   "standalone",
-			labels: nil,
-			want:   identity{App: "c", SlotKey: "c", Service: "c", Replica: 1},
+			name:    "standalone that Docker keeps running",
+			restart: "unless-stopped",
+			want:    identity{App: "c", SlotKey: "c", Service: "c", Replica: 1, Standalone: true, Restarts: true},
+		},
+		{
+			name: "standalone that runs once",
+			want: identity{App: "c", SlotKey: "c", Service: "c", Replica: 1, Standalone: true},
+		},
+		{
+			name:   "labelled standalone",
+			labels: map[string]string{labelApp: "tools"},
+			want:   identity{App: "tools", SlotKey: "c", Service: "c", Replica: 1},
 		},
 		{
 			name:   "ignored and one-off flags",
-			labels: map[string]string{labelIgnore: "true", labelComposeOneOff: "True"},
-			want:   identity{App: "c", SlotKey: "c", Service: "c", Replica: 1, Ignored: true, OneOff: true},
+			labels: map[string]string{labelIgnore: "true", labelComposeOneOff: "True", labelComposeProject: "shop"},
+			want:   identity{App: "shop", SlotKey: "c", Service: "c", Replica: 1, Ignored: true, OneOff: true},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := identify("c", tt.labels); got != tt.want {
+			if got := identify("c", tt.labels, tt.restart); got != tt.want {
 				t.Errorf("identify() = %+v, want %+v", got, tt.want)
 			}
 		})
 	}
-	if !identify("c", nil).Tracked() || identify("c", map[string]string{labelIgnore: "true"}).Tracked() {
-		t.Error("Tracked() must be true for plain containers and false for ignored ones")
+}
+
+func TestTracked(t *testing.T) {
+	compose := map[string]string{labelComposeProject: "shop", labelComposeService: "api"}
+	tests := []struct {
+		name    string
+		labels  map[string]string
+		restart string
+		want    bool
+	}{
+		{name: "compose service", labels: compose, want: true},
+		{name: "raedar.app label", labels: map[string]string{labelApp: "tools"}, want: true},
+		{name: "standalone with restart always", restart: "always", want: true},
+		{name: "standalone with restart unless-stopped", restart: "unless-stopped", want: true},
+		{name: "standalone docker run", restart: "no"},
+		{name: "standalone that restarts on failure only", restart: "on-failure"},
+		{name: "standalone with unknown policy", restart: ""},
+		{name: "ignored", labels: map[string]string{labelComposeProject: "shop", labelIgnore: "true"}},
+		{name: "compose run", labels: map[string]string{labelComposeProject: "shop", labelComposeOneOff: "True"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := identify("c", tt.labels, tt.restart).Tracked(); got != tt.want {
+				t.Errorf("Tracked() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

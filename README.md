@@ -10,7 +10,7 @@ Raedar runs as one container next to your apps. It finds your apps from Docker C
 - **Telegram, SMS and webhooks.** SMS through a generic HTTP shape that handles every provider; critical incidents can go to SMS while everything else goes to Telegram.
 - **Silences and quiet hours.** Maintenance windows, mutes, pager cooldowns, auto-deploy silences and quiet hours stop the noise without losing the incident history. Acknowledge, mute or unmute from the Telegram chat.
 - **Nothing to configure per app.** New apps, routes and domains appear on their own. Error and latency alerts compare each route with its own normal behavior.
-- **History you can read.** Requests, errors, latency, CPU and memory per app on one time axis, with deploys and crashes marked on it. Click any moment to see the container logs from then.
+- **One live screen.** The host and every app on one page that keeps itself current, with what needs attention beside them. An app opens in place: requests, errors, latency, CPU and memory on one time axis, deploys and crashes marked on it. Click any moment to see the container logs from then.
 - **Patterns.** Week heatmaps, daily profiles and long-term trends show when things tend to happen.
 - **Compare.** Several apps on one aligned timeline with exact combined totals; optional active availability checks for idle apps.
 - **Read-only and small.** One process, read-only access to Docker through a socket proxy, history in PostgreSQL (bundled in the example stack, or your own).
@@ -28,7 +28,7 @@ Start with the [overview](docs/overview.md), or see [all documents](docs/README.
 
 ## Status
 
-Raedar is approaching 1.0. The design is described in [docs](docs/README.md), and the [changelog](CHANGELOG.md) lists what changed in each release.
+Raedar is stable and in use; 1.1 is the current release line. The design is described in [docs](docs/README.md), and the [changelog](CHANGELOG.md) lists what changed in each release.
 
 ## License
 
