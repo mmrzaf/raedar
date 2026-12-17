@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,7 @@ func TestServeRunsHoldsTheLockAndStopsOnSignal(t *testing.T) {
 	env := childEnv(map[string]string{
 		"RAEDAR_DATABASE_URL": testdb.WithSearchPath(t, databaseURL, schema),
 		"RAEDAR_HOST_NAME":    "test-host",
+		"RAEDAR_LISTEN":       freeAddress(t),
 	})
 
 	first := exec.Command(binary)
@@ -157,4 +159,18 @@ func TestServeRunsHoldsTheLockAndStopsOnSignal(t *testing.T) {
 		first.Process.Kill()
 		t.Fatal("first instance did not stop after SIGTERM")
 	}
+}
+
+// freeAddress returns a loopback address with a port nothing listens on.
+func freeAddress(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("find a free port: %v", err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatalf("release the free port: %v", err)
+	}
+	return address
 }
