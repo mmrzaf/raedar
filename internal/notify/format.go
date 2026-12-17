@@ -177,7 +177,7 @@ func (f formatter) block(incident store.Incident, kind store.DeliveryKind, reope
 		lines = append(lines, "action: "+action)
 	}
 	if f.publicURL != "" && incident.ID != 0 {
-		lines = append(lines, fmt.Sprintf("%s/incidents/%d", f.publicURL, incident.ID))
+		lines = append(lines, fmt.Sprintf("%s/?incident=%d", f.publicURL, incident.ID))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -567,7 +567,7 @@ func (f formatter) document(g group) []byte {
 		})
 	}
 	if len(body.Incidents) > 0 && f.publicURL != "" && body.Incidents[0].ID != 0 {
-		body.URL = fmt.Sprintf("%s/incidents/%d", f.publicURL, body.Incidents[0].ID)
+		body.URL = fmt.Sprintf("%s/?incident=%d", f.publicURL, body.Incidents[0].ID)
 	}
 	data, err := json.Marshal(body)
 	if err != nil {

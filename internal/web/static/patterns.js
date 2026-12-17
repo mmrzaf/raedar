@@ -1,4 +1,4 @@
-// The patterns page: week heatmap, day profile and long-term trend.
+// The patterns view: week heatmap, day profile and long-term trend.
 import { fetchPatterns } from "./api.js";
 import { drawChart, palette } from "./charts.js";
 import { formatValue } from "./format.js";
@@ -28,7 +28,26 @@ const meanOf = (values) => {
 // metric that sits between 40% and 60% all week still shows where it moves.
 const levelOf = (value, min, max) => {
   if (max <= min) return Math.floor((LEVELS - 1) / 2);
-  return Math.round(((value - min) / (max - min)) * (LEVELS - 1));
+  const clamped = Math.min(max, Math.max(min, value));
+  return Math.round(((clamped - min) / (max - min)) * (LEVELS - 1));
+};
+
+// CLIP is the share of cells at each end that the ramp leaves out, once there
+// are enough cells for that to be noise: one deploy hour at ten times the
+// usual traffic would otherwise paint every other hour the palest shade.
+const CLIP = 0.05;
+const CLIP_FROM = 40;
+
+// scaleOf returns the ends of the ramp: the extremes, or with enough cells
+// the 5th and 95th percentile. Cells past an end take its shade.
+const scaleOf = (values) => {
+  const sorted = values.map((entry) => entry.value).sort((a, b) => a - b);
+  if (sorted.length < CLIP_FROM) return { low: sorted[0], high: sorted[sorted.length - 1], clipped: false };
+  const at = (share) => sorted[Math.round(share * (sorted.length - 1))];
+  const low = at(CLIP);
+  const high = at(1 - CLIP);
+  if (high <= low) return { low: sorted[0], high: sorted[sorted.length - 1], clipped: false };
+  return { low, high, clipped: low > sorted[0] || high < sorted[sorted.length - 1] };
 };
 
 function drawHeatmap(card, rows, unit) {
@@ -37,6 +56,7 @@ function drawHeatmap(card, rows, unit) {
   const peak = values.reduce((best, entry) => (best === null || entry.value > best.value ? entry : best), null);
   const min = values.reduce((low, entry) => (low === null || entry.value < low.value ? entry : low), null);
   const average = values.length === 0 ? null : values.reduce((total, entry) => total + entry.value, 0) / values.length;
+  const scale = values.length === 0 ? null : scaleOf(values);
 
   const nodes = [cell("day")];
   for (let hour = 0; hour < 24; hour++) {
@@ -56,7 +76,7 @@ function drawHeatmap(card, rows, unit) {
       square.setAttribute("role", "img");
       square.setAttribute("aria-label", value === null ? `${when}, no data` : `${when}, ${formatValue(unit, value)}`);
       if (value !== null) {
-        square.dataset.level = String(levelOf(value, min.value, peak.value));
+        square.dataset.level = String(levelOf(value, scale.low, scale.high));
         square.dataset.value = String(value);
         if (peak !== null && peak.value > min.value && value === peak.value && day === peak.day && hour === peak.hour) {
           square.classList.add("cell-peak");
@@ -67,8 +87,11 @@ function drawHeatmap(card, rows, unit) {
   });
   heatmap.replaceChildren(...nodes);
 
-  card.querySelector(".legend-min").textContent = min === null ? "no data" : `low ${formatValue(unit, min.value)}`;
-  card.querySelector(".legend-max").textContent = peak === null ? "" : `${formatValue(unit, peak.value)} high`;
+  // A clipped ramp says so: its ends are "or less" and "or more".
+  const below = scale?.clipped && scale.low > min.value ? "≤ " : "";
+  const above = scale?.clipped && scale.high < peak.value ? "≥ " : "";
+  card.querySelector(".legend-min").textContent = scale === null ? "no data" : `${below}${formatValue(unit, scale.low)}`;
+  card.querySelector(".legend-max").textContent = scale === null ? "" : `${above}${formatValue(unit, scale.high)}${above ? ` · peak ${formatValue(unit, peak.value)}` : ""}`;
   setupHeatTip(card, unit, average);
   return { values, peak, min, average };
 }
@@ -171,8 +194,8 @@ const rollingAverage = (points, window) => points.map(([stamp], index) => {
   return [stamp, slice.reduce((total, value) => total + value, 0) / slice.length];
 });
 
-export async function drawPatterns() {
-  const container = document.querySelector(".patterns[data-series]");
+export async function drawPatterns(root) {
+  const container = root.querySelector(".patterns[data-series]");
   if (!container || !container.dataset.series) return;
   const message = container.querySelector(".patterns-error");
   try {

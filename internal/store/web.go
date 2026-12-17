@@ -155,15 +155,16 @@ func (s *Store) AppMinuteStats(ctx context.Context, from, to time.Time) (map[int
 	return stats, nil
 }
 
-// AppHourlyRequests returns the requests per hour since from for every app,
-// by app ID, from the hourly tables.
-func (s *Store) AppHourlyRequests(ctx context.Context, from time.Time) (map[int64]map[time.Time]int64, error) {
+// AppHourlyRequests returns the requests per local hour since from for every
+// app, by app ID. It reads the minute rows, so the current hour and hours the
+// rollup has not reached yet are included.
+func (s *Store) AppHourlyRequests(ctx context.Context, from time.Time, location *time.Location) (map[int64]map[time.Time]int64, error) {
 	rows, err := s.pool.Query(ctx, `
-		select r.app_id, rh.ts, sum(rh.requests)
-		from route_hour rh
-		join routes r on r.id = rh.route_id
-		where r.app_id is not null and rh.ts >= $1
-		group by r.app_id, rh.ts`, from)
+		select r.app_id, date_trunc('hour', rm.ts, $2) as hour, sum(rm.requests)
+		from route_minute rm
+		join routes r on r.id = rm.route_id
+		where r.app_id is not null and rm.ts >= $1
+		group by r.app_id, hour`, from, location.String())
 	if err != nil {
 		return nil, fmt.Errorf("read hourly requests: %w", err)
 	}
@@ -191,7 +192,6 @@ func (s *Store) AppHourlyRequests(ctx context.Context, from time.Time) (map[int6
 
 // RoutePathStat is the summed path data of one route and pattern.
 type RoutePathStat struct {
-	RouteID  int64
 	Method   string
 	Pattern  string
 	Requests int64
@@ -200,16 +200,18 @@ type RoutePathStat struct {
 	Latency  Histogram
 }
 
-// RoutePathStats sums the path windows of the given routes over a range.
+// RoutePathStats sums the path windows of the given routes over a range, by
+// method and pattern: the routes of one app share its paths, so a pattern
+// served by two routers is one row.
 func (s *Store) RoutePathStats(ctx context.Context, routeIDs []int64, from, to time.Time) ([]RoutePathStat, error) {
 	if len(routeIDs) == 0 {
 		return nil, nil
 	}
 	rows, err := s.pool.Query(ctx, `
-		select route_id, method, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
+		select method, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
 		from path_window
 		where route_id = any($1) and ts >= $2 and ts < $3
-		group by route_id, method, pattern`, routeIDs, from, to)
+		group by method, pattern`, routeIDs, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("read path stats: %w", err)
 	}
@@ -220,7 +222,7 @@ func (s *Store) RoutePathStats(ctx context.Context, routeIDs []int64, from, to t
 			stat      RoutePathStat
 			histogram []int32
 		)
-		if err := rows.Scan(&stat.RouteID, &stat.Method, &stat.Pattern, &stat.Requests, &stat.S4xx,
+		if err := rows.Scan(&stat.Method, &stat.Pattern, &stat.Requests, &stat.S4xx,
 			&stat.S5xx, &histogram); err != nil {
 			return nil, fmt.Errorf("scan path stat: %w", err)
 		}

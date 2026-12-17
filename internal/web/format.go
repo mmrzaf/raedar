@@ -55,9 +55,40 @@ func latencyText(ms float64) string {
 	}
 }
 
-// cpuText formats CPU use given in millicores as cores.
+// cpuText formats CPU use given in millicores as cores with two significant
+// digits, so an idle container reads "<0.01 cores" rather than a misleading
+// "0.00 cores".
 func cpuText(millicores float64) string {
-	return fmt.Sprintf("%.2f cores", millicores/1000)
+	cores := millicores / 1000
+	switch {
+	case cores <= 0:
+		return "0 cores"
+	case cores < 0.01:
+		return "<0.01 cores"
+	case cores < 1:
+		return strconv.FormatFloat(roundSignificant(cores, 2), 'f', -1, 64) + " cores"
+	default:
+		return fmt.Sprintf("%.2f cores", cores)
+	}
+}
+
+// roundSignificant rounds a positive value to the given significant digits.
+func roundSignificant(value float64, digits int) float64 {
+	scale := math.Pow(10, float64(digits)-math.Ceil(math.Log10(value)))
+	return math.Round(value*scale) / scale
+}
+
+// share returns part as a percentage of total, 0 when total is 0.
+func share(part, total int64) float64 {
+	if total <= 0 {
+		return 0
+	}
+	return 100 * float64(part) / float64(total)
+}
+
+// percentText formats a percentage with one decimal.
+func percentText(value float64) string {
+	return strconv.FormatFloat(value, 'f', 1, 64) + "%"
 }
 
 // rateText formats a request rate given per minute.

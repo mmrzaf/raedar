@@ -6,9 +6,10 @@ import { charts as drawn } from "./charts.js";
 
 const WINDOW_SECONDS = 120;
 
-export function setupLogs() {
-  const drawer = document.querySelector(".logs-drawer");
-  const charts = document.querySelector(".charts[data-app]");
+// setupLogs wires the drawer of an app panel; the stream ends with signal.
+export function setupLogs(root, signal) {
+  const drawer = root.querySelector(".logs-drawer");
+  const charts = root.querySelector(".charts[data-app]");
   if (!drawer || !charts) return;
   const select = drawer.querySelector(".logs-container");
   const output = drawer.querySelector(".logs-output");
@@ -89,5 +90,6 @@ export function setupLogs() {
     stop();
     drawer.hidden = true;
   });
-  window.addEventListener("pagehide", stop);
+  window.addEventListener("pagehide", stop, { signal });
+  signal.addEventListener("abort", stop);
 }

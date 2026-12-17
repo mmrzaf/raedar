@@ -109,7 +109,7 @@ const (
 
 // metric is one measurable thing of a bin type: its name, unit, how to read it
 // from a bin, how its hourly values combine into a day, and whether the
-// patterns page offers it.
+// patterns view offers it.
 type metric[B any] struct {
 	name    string
 	unit    string
@@ -118,6 +118,9 @@ type metric[B any] struct {
 	// value returns the metric of a bin; ok is false when the bin holds no data
 	// for it, for example the latency of a minute without requests.
 	value func(B) (value float64, ok bool)
+	// basis, for a rate or a percentile, returns how many requests the value
+	// rests on, so a reader can tell 1 failure of 1 from 300 of 300.
+	basis func(B) int64
 }
 
 // always wraps a reading that every bin has.
@@ -133,19 +136,22 @@ func percentile(percent float64) func(store.RouteBin) (float64, bool) {
 	}
 }
 
+// routeRequests is the basis of the rates and percentiles of a route bin.
+func routeRequests(bin store.RouteBin) int64 { return bin.Requests }
+
 // The metric registry: the single place that says what can be charted.
 var (
 	routeMetrics = []metric[store.RouteBin]{
 		{name: "requests", unit: "count", daily: aggregateSum, pattern: true, value: always(func(b store.RouteBin) float64 { return float64(b.Requests) })},
-		{name: "error_rate", unit: "percent", pattern: true, value: func(b store.RouteBin) (float64, bool) {
+		{name: "error_rate", unit: "percent", pattern: true, basis: routeRequests, value: func(b store.RouteBin) (float64, bool) {
 			if b.Requests == 0 {
 				return 0, false
 			}
 			return 100 * float64(b.S5xx) / float64(b.Requests), true
 		}},
-		{name: "p95", unit: "ms", pattern: true, value: percentile(95)},
-		{name: "p50", unit: "ms", pattern: true, value: percentile(50)},
-		{name: "p99", unit: "ms", pattern: true, value: percentile(99)},
+		{name: "p95", unit: "ms", pattern: true, basis: routeRequests, value: percentile(95)},
+		{name: "p50", unit: "ms", pattern: true, basis: routeRequests, value: percentile(50)},
+		{name: "p99", unit: "ms", pattern: true, basis: routeRequests, value: percentile(99)},
 		{name: "2xx", unit: "count", daily: aggregateSum, value: always(func(b store.RouteBin) float64 { return float64(b.S2xx) })},
 		{name: "3xx", unit: "count", daily: aggregateSum, value: always(func(b store.RouteBin) float64 { return float64(b.S3xx) })},
 		{name: "4xx", unit: "count", daily: aggregateSum, value: always(func(b store.RouteBin) float64 { return float64(b.S4xx) })},
@@ -245,7 +251,7 @@ func metricExists(kind subjectKind, name string) bool {
 	return false
 }
 
-// patternMetricNames returns the metrics the patterns page offers for a kind,
+// patternMetricNames returns the metrics the patterns view offers for a kind,
 // in display order.
 func patternMetricNames(kind subjectKind) []string {
 	var names []string
@@ -323,6 +329,9 @@ func seriesRange(values url.Values) (store.Range, error) {
 type seriesPoint struct {
 	TS    int64
 	Value *float64
+	// Basis is how many requests a rate or percentile rests on; nil for
+	// other metrics.
+	Basis *int64
 }
 
 // newSeriesPoint returns the point of a bin; valid reports whether the bin has data.
@@ -334,8 +343,12 @@ func newSeriesPoint(at time.Time, value float64, valid bool) seriesPoint {
 	return point
 }
 
-// MarshalJSON encodes the point as [timestamp, value] with null for a gap.
+// MarshalJSON encodes the point as [timestamp, value] with null for a gap,
+// and [timestamp, value, basis] when the value rests on a number of requests.
 func (p seriesPoint) MarshalJSON() ([]byte, error) {
+	if p.Basis != nil {
+		return json.Marshal([3]any{p.TS, p.Value, *p.Basis})
+	}
 	return json.Marshal([2]any{p.TS, p.Value})
 }
 
@@ -390,7 +403,7 @@ func (s *Server) seriesAPI(w http.ResponseWriter, request *http.Request) {
 	answer := seriesResponse{From: timeRange.From, To: timeRange.To, Bin: int64(bin / time.Second), Source: string(source)}
 	model := s.model.Model()
 	for _, ref := range refs {
-		series, err := s.series(request.Context(), model, ref, timeRange, source, bin)
+		series, err := s.series(request.Context(), model, ref, timeRange, source, bin, true)
 		if err != nil {
 			s.seriesError(w, ref, err)
 			return
@@ -415,8 +428,10 @@ func (s *Server) seriesError(w http.ResponseWriter, ref seriesRef, err error) {
 	http.Error(w, "cannot read the series", http.StatusInternalServerError)
 }
 
-// series reads one series.
-func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesRef, timeRange store.Range, source store.RangeSource, bin time.Duration) (seriesAnswer, error) {
+// series reads one series. With every, it has a point for every bin of the
+// range, as a chart needs; without, only for the bins with rows, as the
+// patterns need to tell a quiet hour from one before any data.
+func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesRef, timeRange store.Range, source store.RangeSource, bin time.Duration, every bool) (seriesAnswer, error) {
 	answer := seriesAnswer{Series: ref.String(), Metric: ref.Metric, Label: ref.Subject, Points: []seriesPoint{}}
 	switch ref.Kind {
 	case subjectApp, subjectRoute:
@@ -430,12 +445,9 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		if err != nil {
 			return answer, err
 		}
-		for _, entry := range bins {
-			value, ok := m.value(entry)
-			answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, ok))
-		}
+		answer.Points = routePoints(timeRange, bin, bins, m, every)
 	case subjectApps:
-		return s.appsSeries(ctx, model, ref, timeRange, source, bin)
+		return s.appsSeries(ctx, model, ref, timeRange, source, bin, every)
 	case subjectSlot:
 		m, _ := find(slotMetrics, ref.Metric)
 		answer.Unit = m.unit
@@ -448,10 +460,7 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		if err != nil {
 			return answer, err
 		}
-		for _, entry := range bins {
-			value, ok := m.value(entry)
-			answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, ok))
-		}
+		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.SlotBin) time.Time { return b.TS }, m.value, every)
 	case subjectHost:
 		m, _ := find(hostMetrics, ref.Metric)
 		answer.Unit = m.unit
@@ -460,10 +469,7 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		if err != nil {
 			return answer, err
 		}
-		for _, entry := range bins {
-			value, ok := m.value(entry)
-			answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, ok))
-		}
+		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.HostBin) time.Time { return b.TS }, m.value, every)
 	case subjectDisk:
 		m, _ := find(diskMetrics, ref.Metric)
 		answer.Unit = m.unit
@@ -471,10 +477,7 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		if err != nil {
 			return answer, err
 		}
-		for _, entry := range bins {
-			value, ok := m.value(entry)
-			answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, ok))
-		}
+		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.DiskBin) time.Time { return b.TS }, m.value, every)
 	}
 	return answer, nil
 }
@@ -538,7 +541,7 @@ func splitApps(subject string) []string {
 // apps' routes, so an error rate is total errors over total requests and a
 // percentile comes from the merged histogram. Resource metrics add the
 // containers' values at each sample time.
-func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref seriesRef, timeRange store.Range, source store.RangeSource, bin time.Duration) (seriesAnswer, error) {
+func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref seriesRef, timeRange store.Range, source store.RangeSource, bin time.Duration, every bool) (seriesAnswer, error) {
 	answer := seriesAnswer{Series: ref.String(), Metric: ref.Metric, Label: ref.Subject, Points: []seriesPoint{}}
 	if model == nil {
 		return answer, fmt.Errorf("no model")
@@ -577,10 +580,7 @@ func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref ser
 		if err != nil {
 			return answer, err
 		}
-		for _, entry := range bins {
-			value, valid := m.value(entry)
-			answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, valid))
-		}
+		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.ResourceBin) time.Time { return b.TS }, m.value, every)
 		return answer, nil
 	}
 	m, _ := find(routeMetrics, ref.Metric)
@@ -589,9 +589,72 @@ func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref ser
 	if err != nil {
 		return answer, err
 	}
-	for _, entry := range bins {
-		value, valid := m.value(entry)
-		answer.Points = append(answer.Points, newSeriesPoint(entry.TS, value, valid))
-	}
+	answer.Points = routePoints(timeRange, bin, bins, m, every)
 	return answer, nil
+}
+
+// binStarts returns the bins a series has points for: with every, the start
+// of every bin of the range, aligned like the store's date_bin on the range
+// start; otherwise the bins that have rows.
+func binStarts[B any](timeRange store.Range, bin time.Duration, bins []B, at func(B) time.Time, every bool) []time.Time {
+	var starts []time.Time
+	if !every {
+		for _, entry := range bins {
+			starts = append(starts, at(entry))
+		}
+		return starts
+	}
+	for start := timeRange.From; start.Before(timeRange.To); start = start.Add(bin) {
+		starts = append(starts, start)
+	}
+	return starts
+}
+
+// routePoints returns one point per bin of the range. A bin without rows had
+// no requests: its counts are zero and its rates and latencies have no value,
+// so a chart drops to zero or leaves a gap instead of drawing a line across
+// the idle time.
+func routePoints(timeRange store.Range, bin time.Duration, bins []store.RouteBin, m metric[store.RouteBin], every bool) []seriesPoint {
+	byStart := make(map[int64]store.RouteBin, len(bins))
+	for _, entry := range bins {
+		byStart[entry.TS.Unix()] = entry
+	}
+	starts := binStarts(timeRange, bin, bins, func(b store.RouteBin) time.Time { return b.TS }, every)
+	points := make([]seriesPoint, 0, len(starts))
+	for _, start := range starts {
+		entry, ok := byStart[start.Unix()]
+		if !ok {
+			entry = store.RouteBin{TS: start}
+		}
+		value, valid := m.value(entry)
+		point := newSeriesPoint(start, value, valid)
+		if valid && m.basis != nil {
+			basis := m.basis(entry)
+			point.Basis = &basis
+		}
+		points = append(points, point)
+	}
+	return points
+}
+
+// sampledPoints returns one point per bin of the range for sampled data. A
+// bin without a sample has no value, so a chart leaves a gap where nothing
+// was measured.
+func sampledPoints[B any](timeRange store.Range, bin time.Duration, bins []B, at func(B) time.Time, value func(B) (float64, bool), every bool) []seriesPoint {
+	byStart := make(map[int64]B, len(bins))
+	for _, entry := range bins {
+		byStart[at(entry).Unix()] = entry
+	}
+	starts := binStarts(timeRange, bin, bins, at, every)
+	points := make([]seriesPoint, 0, len(starts))
+	for _, start := range starts {
+		entry, ok := byStart[start.Unix()]
+		if !ok {
+			points = append(points, seriesPoint{TS: start.Unix()})
+			continue
+		}
+		v, valid := value(entry)
+		points = append(points, newSeriesPoint(start, v, valid))
+	}
+	return points
 }

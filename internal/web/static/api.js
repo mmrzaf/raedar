@@ -18,3 +18,7 @@ export async function fetchSeries(refs, from, to) {
 }
 
 export const fetchPatterns = (series, weeks) => getJSON("/api/patterns", new URLSearchParams({ series, weeks }));
+
+// fetchEvents reads the events and incidents of an app in a range of Unix
+// seconds: {events: [...], incidents: [...]}.
+export const fetchEvents = (app, from, to) => getJSON("/api/events", new URLSearchParams({ app, from: String(from), to: String(to) }));

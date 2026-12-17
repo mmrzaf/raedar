@@ -376,7 +376,7 @@ func TestTelegramBlockFormat(t *testing.T) {
 		"6.4% of requests fail (usual at this hour: 0.2%)",
 		"since 14:32",
 		"most errors: POST /api/checkout",
-		"https://raedar.example.com/incidents/812",
+		"https://raedar.example.com/?incident=812",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("text = %q, want it to contain %q", text, want)
@@ -482,7 +482,7 @@ func TestWebhookDocument(t *testing.T) {
 	if body.SentAt != "2026-10-19T14:34:15Z" {
 		t.Errorf("sent_at = %q, want the formatter's time", body.SentAt)
 	}
-	if body.URL != "https://raedar.example.com/incidents/812" {
+	if body.URL != "https://raedar.example.com/?incident=812" {
 		t.Errorf("url = %q, want the incident link", body.URL)
 	}
 	if len(body.Incidents) != 1 {

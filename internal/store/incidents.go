@@ -232,6 +232,32 @@ func (s *Store) Incidents(ctx context.Context, from, to time.Time) ([]Incident, 
 	return incidents, nil
 }
 
+// ResolvedIncidents returns the resolved incidents opened since a time,
+// newest first, at most limit rows.
+func (s *Store) ResolvedIncidents(ctx context.Context, since time.Time, limit int) ([]Incident, error) {
+	rows, err := s.pool.Query(ctx, `select `+incidentColumns+`
+		from incidents
+		where resolved_at is not null and opened_at >= $1
+		order by opened_at desc
+		limit $2`, since, limit)
+	if err != nil {
+		return nil, fmt.Errorf("read resolved incidents: %w", err)
+	}
+	defer rows.Close()
+	var incidents []Incident
+	for rows.Next() {
+		var incident Incident
+		if err := scanIncident(rows, &incident); err != nil {
+			return nil, fmt.Errorf("scan incident: %w", err)
+		}
+		incidents = append(incidents, incident)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read resolved incidents: %w", err)
+	}
+	return incidents, nil
+}
+
 // AckIncident records an ack on an open incident and reports whether this
 // call set it. The first ack wins: an already acked or resolved incident is
 // left alone and reports false, so the duration in the resolved footer is

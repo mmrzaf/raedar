@@ -91,7 +91,7 @@ docker compose exec raedar raedar check
 docker compose exec raedar raedar notify-test
 ```
 
-`check` lists every source and channel with its status. Within two minutes the overview shows apps, containers and host data; request data appears as soon as traffic arrives. Baselines need three days of history; until then the fixed thresholds apply.
+`check` lists every source and channel with its status. Within two minutes the screen shows apps, containers and host data; request data appears as soon as traffic arrives. Baselines need three days of history; until then the fixed thresholds apply.
 
 ## Optional: receiving heartbeats from another host
 
@@ -153,7 +153,7 @@ Pull the new image (or change `RAEDAR_IMAGE`) and run `docker compose up -d`. Ba
 
 | Symptom | Likely cause |
 |---|---|
-| No apps on the overview | Docker API not reachable: check `RAEDAR_DOCKER_HOST` and that Raedar shares a network with the socket proxy. |
+| No apps on the screen | Docker API not reachable: check `RAEDAR_DOCKER_HOST` and that Raedar shares a network with the socket proxy. |
 | Apps but no traffic | The access log is not JSON, or Raedar reads the wrong source. `raedar check` shows which mode is used and the last line read. |
 | Traffic only under router names, not apps | Routers are defined in Traefik's file provider; they are attributed to the Traefik app. |
 | Request data arrives minutes late | Traefik's `bufferingSize` is large; set it to 0. |

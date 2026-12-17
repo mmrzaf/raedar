@@ -1,0 +1,113 @@
+{{template "header" .}}
+{{$panel := .Panel}}
+<div class="radar" data-refresh="30" data-host="{{.Page.HostName}}">
+  <div class="radar-main">
+    {{with .Overview}}
+    <section class="subject host{{if and $panel (eq $panel.Kind "host")}} is-open{{end}}" id="host" data-subject="host=1">
+      <a class="host-strip" href="/?host=1" data-live="host" aria-expanded="{{if and $panel (eq $panel.Kind "host")}}true{{else}}false{{end}}">{{template "hoststrip" .}}</a>
+      <div class="slot">{{if and $panel (eq $panel.Kind "host")}}{{template "panel" $}}{{end}}</div>
+    </section>
+    <section class="apps" aria-label="Apps">
+      <div class="apps-head" aria-hidden="true">
+        <span></span><span>App</span><span class="num">Requests</span><span class="num">5xx</span><span class="num">p95</span><span class="num">CPU</span><span class="num">Memory</span><span class="num">Containers</span><span>Deployed</span><span></span>
+      </div>
+      <div class="app-list" data-apps>
+      {{range .Apps}}{{$open := and $panel (eq $panel.Kind "app") (eq $panel.Name .Name)}}
+        <section class="subject app{{if $open}} is-open{{end}}" id="app-{{.Name}}" data-subject="app={{.Name}}" data-key="{{.Name}}">
+          <a class="app-row status-{{.Status}}" href="/?app={{.Name}}" data-live="app:{{.Name}}" aria-expanded="{{if $open}}true{{else}}false{{end}}">{{template "approw" .}}</a>
+          <div class="slot">{{if $open}}{{template "panel" $}}{{end}}</div>
+        </section>
+      {{else}}
+        <p class="empty apps-empty">No apps yet. Raedar reads them from the Docker API; check that it is reachable.</p>
+      {{end}}
+      </div>
+    </section>
+    {{end}}
+  </div>
+  <aside class="radar-side" aria-label="Alerts and events">
+    <section class="side-block attention" id="attention" data-live="attention">{{template "attention" .Overview}}</section>
+    <section class="side-block" id="events">
+      <h2>Events</h2>
+      <div data-live="events">{{if .Overview.Events}}{{template "timeline" .Overview.Events}}{{else}}<p class="empty">No events yet.</p>{{end}}</div>
+    </section>
+    <details class="side-block" id="incidents">
+      <summary><h2>Resolved incidents</h2><span class="side-count" data-live="incidents-count">{{template "resolvedcount" .Side}}</span></summary>
+      <div data-live="incidents">{{template "resolved" .Side}}</div>
+    </details>
+    <details class="side-block" id="silences"{{if .Side.Error}} open{{end}}>
+      <summary><h2>Silences</h2><span class="side-count" data-live="silences-count">{{if .Side.Active}}{{.Side.Active}} active{{else}}none active{{end}}</span></summary>
+      <p class="hint">A silence stops pages for a rule, a subject or both until it ends. Ack and mute from Telegram, or add a maintenance window here.</p>
+      {{if .Side.Error}}<p class="flash flash-error" role="alert">{{.Side.Error}}</p>{{end}}
+      <form method="post" action="/silences" class="silence-form">
+        <label>Reason <input type="text" name="reason" required maxlength="200" placeholder="release 2.4.0, disk upgrade"></label>
+        <label>Rule <input type="text" name="rule" maxlength="80" placeholder="any rule"></label>
+        <label>Subject <input type="text" name="subject" maxlength="200" placeholder="any subject"></label>
+        <label>For <input type="text" name="duration" required maxlength="20" placeholder="30m, 2h, 1d"></label>
+        <button class="primary" type="submit">Add silence</button>
+      </form>
+      <div data-live="silences">{{template "silences" .Side}}</div>
+    </details>
+    <details class="side-block" id="deliveries">
+      <summary><h2>Deliveries</h2><span class="side-count">{{if ge (len .Side.Deliveries) .Side.Limit}}the latest {{.Side.Limit}}{{else}}every page Raedar produced{{end}}</span></summary>
+      <div data-live="deliveries">{{template "deliveries" .Side}}</div>
+    </details>
+  </aside>
+</div>
+{{template "footer" .}}
+
+{{define "live"}}<div>
+{{with .Overview}}<div data-live="status">{{template "status" .}}</div>
+<div data-live="host">{{template "hoststrip" .}}</div>
+<div data-apps>{{range .Apps}}<div data-key="{{.Name}}" data-status="{{.Status}}" data-live="app:{{.Name}}">{{template "approw" .}}</div>{{end}}</div>
+<div data-live="attention">{{template "attention" .}}</div>
+<div data-live="events">{{if .Events}}{{template "timeline" .Events}}{{else}}<p class="empty">No events yet.</p>{{end}}</div>{{end}}
+{{with .Side}}<div data-live="incidents-count">{{template "resolvedcount" .}}</div>
+<div data-live="incidents">{{template "resolved" .}}</div>
+<div data-live="silences-count">{{if .Active}}{{.Active}} active{{else}}none active{{end}}</div>
+<div data-live="silences">{{template "silences" .}}</div>
+<div data-live="deliveries">{{template "deliveries" .}}</div>{{end}}
+</div>{{end}}
+
+{{define "status"}}<span class="pulse-dot pulse-{{.Summary.State}}" aria-hidden="true"></span><strong class="pulse-title">{{.Summary.Title}}</strong>{{with .Summary.Detail}}<span class="pulse-detail">{{.}}</span>{{end}}<time class="pulse-time" datetime="{{.Now.Format "2006-01-02T15:04:05Z07:00"}}" title="Updates every 30 seconds">{{time .Now}}</time>{{end}}
+
+{{define "hoststrip"}}{{with .Host}}<span class="hs-name">Host</span>
+<span class="hs-item"><span class="hs-label">CPU</span><span class="hs-value">{{printf "%.0f" .CPU}}%</span><progress class="meter meter-sm meter-{{level .CPU}}" max="100" value="{{printf "%.0f" .CPU}}" aria-label="CPU usage"></progress><span class="hs-note">load {{printf "%.2f" .Load1}}</span></span>
+<span class="hs-item"><span class="hs-label">Memory</span><span class="hs-value">{{bytes .MemAvailable}}</span><progress class="meter meter-sm meter-{{level .MemUsage}}" max="100" value="{{printf "%.0f" .MemUsage}}" aria-label="Memory in use"></progress><span class="hs-note">free of {{bytes .MemTotal}}</span></span>
+{{if .SwapTotal}}<span class="hs-item"><span class="hs-label">Swap</span><span class="hs-value">{{printf "%.0f" .SwapUsage}}%</span><progress class="meter meter-sm meter-{{level .SwapUsage}}" max="100" value="{{printf "%.0f" .SwapUsage}}" aria-label="Swap in use"></progress><span class="hs-note">{{bytes .SwapUsed}} used</span></span>{{end}}
+{{range .Disks}}<span class="hs-item"><span class="hs-label">{{.Name}}</span><span class="hs-value">{{bytes .Free}}</span><progress class="meter meter-sm meter-{{level .Usage}}" max="100" value="{{printf "%.0f" .Usage}}" aria-label="Disk {{.Name}} in use"></progress><span class="hs-note">free{{if .Growing}} · full in {{forecast .DaysUntilFull}}{{end}}</span></span>{{end}}
+{{with .Docker}}<span class="hs-item"><span class="hs-label">Docker</span><span class="hs-value">{{bytes .Reclaimable}}</span><span class="hs-note">reclaimable</span></span>{{end}}{{end}}
+<span class="hs-checks">{{template "hostchecks" .}}</span>
+<span class="chevron" aria-hidden="true"></span>{{end}}
+
+{{define "hostchecks"}}{{$certs := 0}}{{$bad := 0}}{{range .Certs}}{{$certs = 1}}{{if .Attention}}{{$bad = 1}}{{end}}{{end}}{{$failed := 0}}{{range .Units}}{{if eq .ActiveState "failed"}}{{$failed = 1}}{{end}}{{end}}<span class="hs-check{{if $bad}} is-bad{{end}}">{{if $bad}}certificates need attention{{else if $certs}}{{plural (len .Certs) "certificate"}} fine{{else}}no certificates checked{{end}}</span><span class="hs-check{{if $failed}} is-bad{{end}}">{{if $failed}}failed units{{else if .Units}}{{plural (len .Units) "unit"}}, none failed{{else}}no systemd units{{end}}</span>{{end}}
+
+{{define "approw"}}<span class="app-dot dot-{{.Status}}" title="{{if eq .Status "ok"}}OK{{else}}{{.Status}}{{end}}"></span>
+<span class="app-ident"><strong class="app-name">{{.Name}}</strong>{{if .Domains}}<span class="app-domains">{{range $i, $domain := .Domains}}{{if $i}}, {{end}}{{$domain}}{{end}}</span>{{end}}</span>
+<span class="app-traffic num" data-label="Requests"><span class="spark" data-values="{{range .Sparkline}}{{printf "%.0f" .}},{{end}}" aria-hidden="true"></span>{{rate .RequestsPerMinute}}</span>
+<span class="num app-errors{{if gt .ErrorRate 0.0}} has-errors{{end}}" data-label="5xx">{{printf "%.1f" .ErrorRate}}%{{if gt .ErrorBaseline 0.0}}{{if gt .ErrorRate .ErrorBaseline}} <span class="warn" title="above the usual {{printf "%.1f" .ErrorBaseline}}%">↑</span>{{end}}{{end}}</span>
+<span class="num app-p95" data-label="p95">{{.P95}}{{if and .P95.Known (gt .P95Baseline 0.0)}}{{if gt .P95.MS (mulf .P95Baseline 1.5)}} <span class="warn" title="usual {{latency .P95Baseline}}">↑</span>{{end}}{{end}}</span>
+<span class="num app-cpu" data-label="CPU">{{cpu .CPU}}</span>
+<span class="num app-mem" data-label="Memory">{{bytes .Memory}}{{if gt .MemoryLimit 0}} <span class="muted" title="of the {{bytes .MemoryLimit}} limit">{{printf "%.0f" .MemoryUsage}}%</span>{{end}}</span>
+<span class="num app-containers" data-label="running">{{.Running}}/{{.Total}}{{if gt .Restarts 0}} <span class="warn" title="{{plural .Restarts "restart"}} in the last 24 h">↻{{.Restarts}}</span>{{end}}</span>
+<span class="app-deploy muted" data-label="Deployed">{{relative .LastDeploy}}</span>
+<span class="chevron" aria-hidden="true"></span>{{end}}
+
+{{define "attention"}}{{if or .Incidents .DownSources}}<h2>Needs attention</h2>
+<ul class="alerts">
+{{range .Incidents}}<li class="alert alert-{{.Severity}}"><a href="/?incident={{.ID}}">
+  <span class="alert-what"><strong>{{.Subject}}</strong> {{.Summary}}</span>
+  <span class="alert-when">{{.Severity}} · open for {{duration .Duration}}</span>
+</a></li>{{end}}
+{{range .DownSources}}<li class="alert alert-{{if eq .Status "unavailable"}}critical{{else}}warning{{end}}"><a href="/about#sources">
+  <span class="alert-what"><strong>{{.Label}}</strong> {{.Status}}{{if .LastError}}: {{.LastError}}{{end}}</span>
+  <span class="alert-when">source · updated {{relative .UpdatedAt}}</span>
+</a></li>{{end}}
+</ul>{{else}}<p class="all-clear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Nothing needs attention</p>{{end}}{{end}}
+
+{{define "resolvedcount"}}{{if ge (len .Incidents) .Limit}}the latest {{.Limit}} of 30 days{{else}}{{len .Incidents}} in 30 days{{end}}{{end}}
+
+{{define "resolved"}}{{if .Incidents}}<ul class="side-list">{{range .Incidents}}<li><a href="/?incident={{.ID}}"><span class="badge badge-{{.Severity}}">{{.Severity}}</span> <strong>{{.Subject}}</strong> {{.Summary}}</a><span class="side-meta">{{datetime .OpenedAt}} · lasted {{duration .Duration}}</span></li>{{end}}</ul>{{else}}<p class="empty">No incidents in the last 30 days.</p>{{end}}{{end}}
+
+{{define "silences"}}{{if .Silences}}<ul class="side-list">{{range .Silences}}<li{{if not .Active}} class="is-past"{{end}}><span><strong>{{.Reason}}</strong> <span class="muted">{{.Scope}}</span></span><span class="side-meta">{{if .Active}}ends {{datetime .EndsAt}}, in {{duration .Remaining}}{{else}}ended {{datetime .EndsAt}}{{end}} · {{.Kind}}<form method="post" action="/silences/{{.ID}}/delete"><button type="submit" class="link-button">remove</button></form></span></li>{{end}}</ul>{{else}}<p class="empty">No silences.</p>{{end}}{{end}}
+
+{{define "deliveries"}}{{if .Deliveries}}<ul class="side-list">{{range .Deliveries}}<li><span>{{if .Subject}}<a href="/?incident={{.IncidentID}}"><strong>{{.Subject}}</strong></a>{{else}}<strong>{{.Kind}}</strong>{{end}} <span class="muted">{{.Kind}} via {{.Channel}}{{if .Recipient}} to {{.Recipient}}{{end}}</span></span><span class="side-meta"><span class="badge badge-{{.Status}}">{{.Status}}</span> {{datetime .CreatedAt}}{{if gt .Attempts 1}} · {{.Attempts}} attempts{{end}}{{if .Reason}} · {{.Reason}}{{end}}{{if .Error}} · <span class="error-text">{{.Error}}</span>{{end}}</span></li>{{end}}</ul>{{else}}<p class="empty">No deliveries yet.</p>{{end}}{{end}}

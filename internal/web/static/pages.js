@@ -1,5 +1,5 @@
-// The chart groups of the app, host and incident pages.
-import { fetchSeries, seriesRef } from "./api.js";
+// The chart groups of the panels: an app, the host, a comparison.
+import { fetchEvents, fetchSeries, seriesRef } from "./api.js";
 import { drawChart, palette } from "./charts.js";
 
 const range = (container) => [Number(container.dataset.from), Number(container.dataset.to)];
@@ -21,56 +21,87 @@ async function settle(jobs) {
 }
 
 // draw loads series and draws them in target; decorate shapes each entry.
+// options.marks may be a promise, loaded alongside the series.
 const draw = (target, refs, [from, to], options = {}, decorate = (entry) => entry) => ({
   target,
   run: async () => {
-    const series = (await fetchSeries(refs, from, to)).map(decorate);
-    drawChart(target, series, series[0]?.unit || "count", { range: [from, to], ...options });
+    const [answers, marks] = await Promise.all([fetchSeries(refs, from, to), options.marks]);
+    const series = answers.map(decorate);
+    drawChart(target, series, series[0]?.unit || "count", { range: [from, to], ...options, marks });
   },
 });
 
-// slotsOf lists the slots of an app page: [{id, key}].
+// slotsOf lists the slots of an app panel: [{id, key}].
 const slotsOf = (container) => [...container.querySelectorAll("[data-slot-id]")]
   .map((element) => ({ id: element.dataset.slotId, key: element.dataset.slotKey }));
 
-export async function drawAppCharts() {
-  const container = document.querySelector(".charts[data-app]");
+// appMarks turns the events and incidents of an app into chart marks: deploys
+// as dashed neutral lines, warnings and crashes as colored lines, incidents as
+// shaded spans. Other events, such as a container starting, are left out.
+async function appMarks(app, [from, to], colors) {
+  const { events, incidents } = await fetchEvents(app, from, to);
+  const tone = (severity) => (severity === "critical" ? colors.crit : colors.warn);
+  const seconds = (time) => Date.parse(time) / 1000;
+  const lines = (events || [])
+    .filter((event) => event.kind === "deploy" || event.kind === "recreated" || event.severity !== "info")
+    .map((event) => ({
+      ts: seconds(event.ts),
+      color: event.severity === "info" ? colors.text : tone(event.severity),
+      dashed: event.severity === "info",
+      label: event.subject && event.subject !== app && !event.title.includes(event.subject) ? `${event.title} · ${event.subject}` : event.title,
+    }));
+  const spans = (incidents || []).map((incident) => ({
+    from: seconds(incident.opened_at),
+    to: incident.resolved_at ? seconds(incident.resolved_at) : null,
+    color: tone(incident.severity),
+    label: `incident: ${incident.summary} · ${incident.subject}`,
+  }));
+  return { lines, spans };
+}
+
+export async function drawAppCharts(root) {
+  const container = root.querySelector(".charts[data-app]");
   if (!container) return;
   const app = container.dataset.app;
   const span = range(container);
   const colors = palette();
+  // Marks are context: a failure to load them leaves the charts without.
+  const marks = appMarks(app, span, colors).catch((error) => {
+    console.error("chart marks:", error);
+    return undefined;
+  });
   const slots = slotsOf(container);
   const appRefs = (metrics) => metrics.map((metric) => seriesRef("app", app, metric));
   const slotRefs = (metric) => slots.map((slot) => seriesRef("slot", slot.id, metric));
   const named = (entry) => ({ ...entry, label: entry.metric });
   const jobs = [
     draw(chartIn(container, "requests"), appRefs(["2xx", "3xx", "4xx", "5xx"]), span,
-      { fill: true }, (entry, index) => ({ ...named(entry), color: colors.status[index] })),
-    draw(chartIn(container, "errors"), appRefs(["error_rate"]), span, {}, (entry) => ({ ...entry, label: "5xx rate" })),
+      { fill: true, marks }, (entry, index) => ({ ...named(entry), color: colors.status[index] })),
+    draw(chartIn(container, "errors"), appRefs(["error_rate"]), span, { marks }, (entry) => ({ ...entry, label: "5xx rate" })),
     draw(chartIn(container, "latency"), appRefs(["p50", "p95", "p99"]), span,
-      {}, (entry, index) => ({ ...named(entry), color: colors.series[index] })),
+      { marks }, (entry, index) => ({ ...named(entry), color: colors.series[index] })),
   ];
   if (slots.length > 0) {
     jobs.push(
-      draw(chartIn(container, "cpu"), slotRefs("cpu"), span),
-      draw(chartIn(container, "memory"), slotRefs("memory"), span),
+      draw(chartIn(container, "cpu"), slotRefs("cpu"), span, { marks }),
+      draw(chartIn(container, "memory"), slotRefs("memory"), span, { marks }),
       {
         target: chartIn(container, "network"),
         run: async () => {
-          const [received, sent] = await Promise.all([fetchSeries(slotRefs("net_rx"), ...span), fetchSeries(slotRefs("net_tx"), ...span)]);
+          const [received, sent, resolved] = await Promise.all([fetchSeries(slotRefs("net_rx"), ...span), fetchSeries(slotRefs("net_tx"), ...span), marks]);
           const series = [
             ...received.map((entry) => ({ ...entry, label: `${entry.label} in` })),
             ...sent.map((entry) => ({ ...entry, label: `${entry.label} out`, dash: true })),
           ];
-          drawChart(chartIn(container, "network"), series, "bytes", { range: span });
+          drawChart(chartIn(container, "network"), series, "bytes", { range: span, marks: resolved });
         },
       });
   }
   await settle(jobs);
 }
 
-export async function drawHostCharts() {
-  const container = document.querySelector(".charts[data-host]");
+export async function drawHostCharts(root) {
+  const container = root.querySelector(".charts[data-host]");
   if (!container) return;
   const span = range(container);
   const host = (metric) => [seriesRef("host", "", metric)];
@@ -86,22 +117,16 @@ export async function drawHostCharts() {
   await settle(jobs);
 }
 
-export async function drawIncidentChart() {
-  const container = document.querySelector(".charts[data-series]");
-  if (!container) return;
-  await settle([draw(chartIn(container, "incident"), [container.dataset.series], range(container))]);
-}
-
 // drawSparklines turns the data-values of .spark elements into tiny charts:
 // a line over a soft area, in the color of the element's text.
-export function drawSparklines() {
+export function drawSparklines(root) {
   const NS = "http://www.w3.org/2000/svg";
   const make = (name, attributes) => {
     const node = document.createElementNS(NS, name);
     for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
     return node;
   };
-  for (const element of document.querySelectorAll(".spark[data-values]")) {
+  for (const element of root.querySelectorAll(".spark[data-values]")) {
     const values = element.dataset.values.split(",").filter((value) => value !== "").map(Number);
     if (values.length < 2) continue;
     const width = 72;
@@ -121,11 +146,12 @@ export function drawSparklines() {
   }
 }
 
-// drawCompareCharts draws the compare page: for every panel the selected apps
-// as solid lines and their combination as a dashed one. All series of a panel
-// come from one request range, so their bins line up exactly.
-export async function drawCompareCharts() {
-  const container = document.querySelector(".charts[data-compare]");
+// drawCompareCharts draws a comparison: for every panel the selected apps
+// as lines over their combination as a shaded backdrop, which frames the apps
+// without hiding them. All series of a panel come from one request range, so
+// their bins line up exactly.
+export async function drawCompareCharts(root) {
+  const container = root.querySelector(".charts[data-compare]");
   if (!container) return;
   const apps = container.dataset.compare.split(",").filter(Boolean);
   const span = range(container);
@@ -144,10 +170,10 @@ export async function drawCompareCharts() {
       target,
       run: async () => {
         const refs = apps.map((app) => seriesRef("apps", app, metric));
-        if (apps.length > 1) refs.push(seriesRef("apps", combined, metric));
-        const series = (await fetchSeries(refs, ...span)).map((entry, index) => (
-          index < apps.length ? { ...entry, label: apps[index] } : { ...entry, label: "combined", dash: true, color: palette().text }
-        ));
+        if (apps.length > 1) refs.unshift(seriesRef("apps", combined, metric));
+        const answers = await fetchSeries(refs, ...span);
+        const backdrop = apps.length > 1 ? [{ ...answers.shift(), label: "combined", backdrop: true }] : [];
+        const series = [...backdrop, ...answers.map((entry, index) => ({ ...entry, label: apps[index] }))];
         drawChart(target, series, series[0]?.unit || "count", { range: span });
       },
     };

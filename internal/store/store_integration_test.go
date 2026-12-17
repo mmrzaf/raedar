@@ -452,24 +452,25 @@ func TestAppStatsAcrossApps(t *testing.T) {
 	if len(stats) != 2 || stats[shopApp].Requests != 30 || stats[shopApp].S5xx != 3 || stats[blogApp].Requests != 5 {
 		t.Errorf("stats = %+v, want 30 requests for shop, 5 for blog", stats)
 	}
-	for _, hour := range []struct {
-		route int64
-		at    time.Time
-		count int64
-	}{{shop, base, 7}, {shop, base.Add(time.Hour), 8}, {blog, base, 1}} {
-		if _, err := st.pool.Exec(ctx, `insert into route_hour (route_id, ts, requests) values ($1, $2, $3)`, hour.route, hour.at, hour.count); err != nil {
-			t.Fatalf("insert route_hour: %v", err)
-		}
-	}
-	hourly, err := st.AppHourlyRequests(ctx, base)
+	hourly, err := st.AppHourlyRequests(ctx, base, time.UTC)
 	if err != nil {
 		t.Fatalf("AppHourlyRequests() error = %v", err)
 	}
-	if hourly[shopApp][base] != 7 || hourly[shopApp][base.Add(time.Hour)] != 8 || hourly[blogApp][base] != 1 {
-		t.Errorf("hourly = %v, want the seeded hours per app", hourly)
+	if hourly[shopApp][base] != 30 || hourly[shopApp][base.Add(3*time.Hour)] != 99 || hourly[blogApp][base] != 5 {
+		t.Errorf("hourly = %v, want the minutes summed per app and hour", hourly)
 	}
-	if _, ok := hourly[shopApp][base.Add(-time.Hour)]; ok {
-		t.Error("an hour before from was returned")
+	// Hours follow the local zone: 10:00 UTC is 13:30 in Tehran, inside the
+	// local hour that starts at 09:30 UTC.
+	tehran, err := time.LoadLocation("Asia/Tehran")
+	if err != nil {
+		t.Fatalf("load zone: %v", err)
+	}
+	local, err := st.AppHourlyRequests(ctx, base.Add(-time.Hour), tehran)
+	if err != nil {
+		t.Fatalf("AppHourlyRequests() error = %v", err)
+	}
+	if got := local[shopApp][base.Add(-30*time.Minute)]; got != 30 {
+		t.Errorf("local hour = %v, want 30 requests in the hour starting 09:30 UTC", local[shopApp])
 	}
 }
 
@@ -635,5 +636,38 @@ func TestDeployStepsNestUnderTheirDeploy(t *testing.T) {
 	}
 	if len(latest) != 5 || len(latest[3].Steps) != 3 {
 		t.Errorf("latest = %d events, deploy steps %d, want 5 and 3", len(latest), len(latest[3].Steps))
+	}
+}
+
+func TestRoutePathStatsSumsAPatternAcrossRoutes(t *testing.T) {
+	st := newStore(t)
+	ctx := context.Background()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate() error = %v", err)
+	}
+	api := insertRoute(t, st, "shop-api@docker")
+	web := insertRoute(t, st, "shop-web@docker")
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	window := func(route int64, pattern string, requests, s5xx int64) PathWindow {
+		latency := make([]int32, Buckets)
+		latency[3] = int32(requests)
+		return PathWindow{RouteID: route, TS: base, Method: "GET", Pattern: pattern, Requests: requests, S5xx: s5xx, Latency: latency}
+	}
+	if err := st.FlushBuckets(ctx, Flush{Windows: []PathWindow{
+		window(api, "(not found)", 4, 0), window(web, "(not found)", 6, 1), window(web, "/cart", 9, 0),
+	}}); err != nil {
+		t.Fatalf("FlushBuckets() error = %v", err)
+	}
+	stats, err := st.RoutePathStats(ctx, []int64{api, web}, base, base.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("RoutePathStats() error = %v", err)
+	}
+	byPattern := make(map[string]RoutePathStat)
+	for _, stat := range stats {
+		byPattern[stat.Pattern] = stat
+	}
+	notFound := byPattern["(not found)"]
+	if len(stats) != 2 || notFound.Requests != 10 || notFound.S5xx != 1 || notFound.Latency[3] != 10 {
+		t.Errorf("stats = %+v, want (not found) summed across both routes and /cart on its own", stats)
 	}
 }

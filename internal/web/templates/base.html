@@ -13,40 +13,26 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="topbar-inner">
-    <a class="brand" href="/" aria-label="Raedar overview">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12 19 7"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
-      <span>Raedar</span>
-      <span class="brand-host">{{.Page.HostName}}</span>
-    </a>
-    <nav class="nav" aria-label="Pages">
-      <a href="/"{{if eq .Page.Nav "overview"}} aria-current="page"{{end}}>Overview</a>
-      <a href="/compare"{{if eq .Page.Nav "compare"}} aria-current="page"{{end}}>Compare</a>
-      <a href="/host"{{if eq .Page.Nav "host"}} aria-current="page"{{end}}>Host</a>
-      <a href="/patterns"{{if eq .Page.Nav "patterns"}} aria-current="page"{{end}}>Patterns</a>
-      <a href="/events"{{if eq .Page.Nav "events"}} aria-current="page"{{end}}>Events</a>
-      <a href="/silences"{{if eq .Page.Nav "silences"}} aria-current="page"{{end}}>Silences</a>
-      <a href="/deliveries"{{if eq .Page.Nav "deliveries"}} aria-current="page"{{end}}>Deliveries</a>
-    </nav>
-    <div class="topbar-end">
-      <ul class="sources" aria-label="Sources">
-        {{range .Page.Sources}}<li class="source source-{{.Status}}" title="{{.Name}}: {{.Status}}{{if .LastError}} — {{.LastError}}{{end}}"><span class="dot dot-{{.Status}}" aria-hidden="true"></span><span class="source-name">{{.Name}}{{if ne .Status "ok"}} {{.Status}}{{end}}</span></li>
-        {{end}}
-      </ul>
-      <time class="clock" datetime="{{.Page.Now.Format "2006-01-02T15:04:05Z07:00"}}">{{.Page.Now.In .Page.Location | time}}</time>
-      <button class="theme-toggle" type="button" aria-label="Switch between light, dark and system theme" title="Theme">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg>
-      </button>
-    </div>
-  </div>
+  <a class="brand" href="/" aria-label="{{.Page.HostName}}: everything">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4.5"/><path d="M12 12 19 7"/><circle cx="12" cy="12" r="1" fill="currentColor"/></svg>
+    <span class="brand-host">{{.Page.HostName}}</span>
+  </a>
+  {{with .Overview}}<div class="pulse" data-live="status" role="status">{{template "status" .}}</div>{{end}}
 </header>
 <main class="page">
 {{end}}
 {{define "footer"}}
 </main>
-<footer class="foot"><a href="/about">Raedar {{.Page.Version}}</a><span class="muted">read-only · everything is served from this host</span></footer>
+<footer class="foot">
+  <a href="/about">Raedar {{.Page.Version}}</a>
+  <span>times in {{.Page.Location}}</span>
+  <button class="theme-toggle" type="button" aria-label="Switch between light, dark and system theme">Theme: system</button>
+</footer>
 <script src="/static/uplot.min.js"></script>
 <script type="module" src="/static/app.js"></script>
 </body>
 </html>
 {{end}}
+{{define "timeline"}}<ul class="timeline">{{range .}}<li>{{template "event" .}}{{if .Steps}}<details class="steps"><summary>{{len .Steps}} {{if eq (len .Steps) 1}}step{{else}}steps{{end}}</summary><ul class="timeline">{{range .Steps}}<li>{{template "event" .}}</li>{{end}}</ul></details>{{end}}</li>{{end}}</ul>{{end}}
+{{define "event"}}<time datetime="{{.TS.Format "2006-01-02T15:04:05Z07:00"}}">{{datetime .TS}}</time><span class="badge badge-{{.Severity}}">{{.Kind}}</span><span class="what">{{if .Title}}{{.Title}} {{end}}{{if or .Subject .App}}<span class="where">{{.Subject}}{{if and .Subject .App}} · {{end}}{{if .App}}<a href="/?app={{.App}}">{{.App}}</a>{{end}}</span>{{end}}</span>{{end}}
+{{define "certbadge"}}{{if eq .Status "private"}}<span class="badge badge-neutral" title="The certificate is valid but not issued by a public authority, for example a Cloudflare origin certificate. Browsers that connect directly would not trust it.">private CA</span>{{else}}<span class="badge badge-{{if eq .Status "ok"}}ok{{else if eq .Status "expiring"}}warning{{else}}critical{{end}}"{{if .Error}} title="{{.Error}}"{{end}}>{{.Status}}</span>{{end}}{{end}}

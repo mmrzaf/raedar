@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/rules"
 	"github.com/mmrzaf/raedar/internal/store"
 	"github.com/mmrzaf/raedar/internal/testdb"
 )
@@ -204,8 +206,20 @@ func TestSeriesAPI(t *testing.T) {
 	if len(body.Series) != 4 {
 		t.Fatalf("series = %d, want 4", len(body.Series))
 	}
-	if len(body.Series[0].Points) == 0 || body.Series[0].Points[0][1] == nil || *body.Series[0].Points[0][1] != 40 {
-		t.Errorf("route requests = %+v, want the seeded 40 requests", body.Series[0].Points)
+	// A chart gets a point for every bin: zero requests where there was no
+	// traffic, so the line drops instead of spanning the idle time.
+	if want := int((to - from + body.Bin - 1) / body.Bin); len(body.Series[0].Points) != want {
+		t.Errorf("route points = %d, want one per bin (%d)", len(body.Series[0].Points), want)
+	}
+	var total float64
+	for _, point := range body.Series[0].Points {
+		if point[1] == nil {
+			t.Fatalf("route requests have a gap at %v, want zero", *point[0])
+		}
+		total += *point[1]
+	}
+	if total != 40 {
+		t.Errorf("route requests total = %v, want the seeded 40 requests", total)
 	}
 	if body.Series[1].Unit != "millicores" || len(body.Series[1].Points) == 0 {
 		t.Errorf("slot series = %+v, want CPU in millicores", body.Series[1])
@@ -367,16 +381,19 @@ func TestPatternsAPI(t *testing.T) {
 func TestPagesAndHealth(t *testing.T) {
 	server, _, _, _ := newIntegrationServer(t)
 	handler := server.Handler()
+	// Every state of the screen, the fragments it loads, and About.
 	pages := map[string]string{
-		"/":            "Apps",
-		"/apps/shop":   "Paths",
-		"/host":        "Certificates",
-		"/patterns":    "Day profile",
-		"/events":      "Events",
-		"/silences":    "Silences",
-		"/deliveries":  "Deliveries",
-		"/incidents/1": "Deliveries",
-		"/about":       "Notifications",
+		"/":                        "Needs attention",
+		"/?app=shop":               "Paths",
+		"/?app=shop&view=patterns": "Day profile",
+		"/?app=shop&view=compare":  "Combined",
+		"/?host=1":                 "Certificates",
+		"/?host=1&view=patterns":   "Day profile",
+		"/?incident=1":             "Page state",
+		"/?app=nope":               "Needs attention",
+		"/panel?app=shop":          "Paths",
+		"/live":                    "data-live",
+		"/about":                   "Notifications",
 	}
 	for page, marker := range pages {
 		recorder := get(t, handler, page)
@@ -472,7 +489,7 @@ func TestPatternsUseLocalHoursInHalfHourZones(t *testing.T) {
 }
 
 // TestSilenceFormCreatesAndDeletes covers the operator flow: a
-// same-origin POST creates a silence, the page lists it, and a second POST
+// same-origin POST creates a silence, the screen lists it, and a second POST
 // removes it. A cross-origin POST is refused.
 func TestSilenceFormCreatesAndDeletes(t *testing.T) {
 	server, _, _, _ := newIntegrationServer(t)
@@ -489,13 +506,14 @@ func TestSilenceFormCreatesAndDeletes(t *testing.T) {
 	request.Header.Set("Origin", "http://"+request.Host)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusSeeOther {
-		t.Fatalf("create status = %d, want 303 (body %q)", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != "/#silences" {
+		t.Fatalf("create status = %d to %q, want 303 to the silences (body %q)",
+			recorder.Code, recorder.Header().Get("Location"), recorder.Body.String())
 	}
 
-	page := get(t, handler, "/silences")
+	page := get(t, handler, "/")
 	if !strings.Contains(page.Body.String(), "release 2.4.0") {
-		t.Fatalf("silences page does not list the new silence")
+		t.Fatalf("the screen does not list the new silence")
 	}
 	silences, err := server.store.ListSilences(context.Background(), time.Now(), 10)
 	if err != nil || len(silences) != 1 {
@@ -520,6 +538,36 @@ func TestSilenceFormCreatesAndDeletes(t *testing.T) {
 	handler.ServeHTTP(recorder, cross)
 	if recorder.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin status = %d, want 403", recorder.Code)
+	}
+}
+
+// TestOldPagesLandOnTheScreen covers the 1.0 pages: bookmarks and the
+// incident links in notifications already sent land on the same state of the
+// one screen, with their range.
+func TestOldPagesLandOnTheScreen(t *testing.T) {
+	server, _, _, _ := newIntegrationServer(t)
+	handler := server.Handler()
+	for path, target := range map[string]string{
+		"/apps/shop?range=24h":       "/?app=shop&range=24h",
+		"/host":                      "/?host=1",
+		"/incidents/7":               "/?incident=7",
+		"/compare?apps=shop,blog":    "/?app=shop&apps=shop%2Cblog&view=compare",
+		"/patterns?subject=app/shop": "/?app=shop&subject=app%2Fshop&view=patterns",
+		"/patterns":                  "/?host=1&view=patterns",
+		"/events":                    "/#events",
+		"/silences":                  "/#silences",
+		"/deliveries":                "/#deliveries",
+	} {
+		recorder := get(t, handler, path)
+		if recorder.Code != http.StatusMovedPermanently || recorder.Header().Get("Location") != target {
+			t.Errorf("GET %s = %d to %q, want 301 to %q", path, recorder.Code, recorder.Header().Get("Location"), target)
+		}
+	}
+	if recorder := get(t, handler, "/panel?app=nope"); recorder.Code != http.StatusNotFound {
+		t.Errorf("panel of an unknown app = %d, want 404", recorder.Code)
+	}
+	if recorder := get(t, handler, "/panel"); recorder.Code != http.StatusNotFound {
+		t.Errorf("panel without a subject = %d, want 404", recorder.Code)
 	}
 }
 
@@ -592,7 +640,9 @@ func TestCombinedAppsUseSummedCountsAndMergedHistograms(t *testing.T) {
 	handler := server.Handler()
 	from := time.Date(2026, 10, 18, 13, 0, 0, 0, time.UTC).Unix()
 	to := time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC).Unix()
-	query := func(kind subjectKind, subject, metric string) []*float64 {
+	// points returns the raw points of one series: [ts, value] or, for a rate
+	// or percentile, [ts, value, requests].
+	points := func(kind subjectKind, subject, metric string) [][]*float64 {
 		path := "/api/series?series=" + url.QueryEscape(seriesRef{Kind: kind, Subject: subject, Metric: metric}.String()) +
 			fmt.Sprintf("&from=%d&to=%d&points=10", from, to)
 		recorder := get(t, handler, path)
@@ -601,15 +651,18 @@ func TestCombinedAppsUseSummedCountsAndMergedHistograms(t *testing.T) {
 		}
 		var body struct {
 			Series []struct {
-				Points [][2]*float64 `json:"points"`
+				Points [][]*float64 `json:"points"`
 			} `json:"series"`
 		}
 		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
+		return body.Series[0].Points
+	}
+	query := func(kind subjectKind, subject, metric string) []*float64 {
 		var values []*float64
-		for _, point := range body.Series[0].Points {
-			if point[1] != nil {
+		for _, point := range points(kind, subject, metric) {
+			if point[1] != nil && *point[1] != 0 {
 				values = append(values, point[1])
 			}
 		}
@@ -620,6 +673,18 @@ func TestCombinedAppsUseSummedCountsAndMergedHistograms(t *testing.T) {
 	rate := query(subjectApps, "shop,blog", "error_rate")
 	if len(rate) != 1 || *rate[0] != 6 {
 		t.Errorf("combined error rate = %v, want one value of 6", rate)
+	}
+	// A rate carries the requests it rests on, so 6% of 100 reads apart from
+	// 100% of 1; counts carry none.
+	for _, point := range points(subjectApps, "shop,blog", "error_rate") {
+		if point[1] != nil && *point[1] == 6 && (len(point) != 3 || *point[2] != 100) {
+			t.Errorf("combined error rate point = %v, want the basis of 100 requests", point)
+		}
+	}
+	for _, point := range points(subjectApps, "shop,blog", "requests") {
+		if len(point) != 2 {
+			t.Errorf("requests point = %v, want [ts, value] without a basis", point)
+		}
 	}
 	requests := query(subjectApps, "shop,blog", "requests")
 	if len(requests) != 1 || *requests[0] != 100 {
@@ -651,32 +716,33 @@ func TestComparePageShowsExactTotals(t *testing.T) {
 	addApp(t, st, model, "blog", 60, 5, 8)
 	model.Apps["shop"].Group = "shops"
 	handler := server.Handler()
-	recorder := get(t, handler, "/compare?apps=shop,blog&range=24h")
+	recorder := get(t, handler, "/?app=shop&view=compare&apps=blog&range=24h")
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d (body %q)", recorder.Code, recorder.Body.String())
 	}
 	body := recorder.Body.String()
-	for _, want := range []string{"Combined", "6.00%", "data-compare=\"blog,shop\"", "shops"} {
+	// The focused app comes first, then the others.
+	for _, want := range []string{"Combined", "6.00%", "data-compare=\"shop,blog\"", "shops"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("compare page lacks %q", want)
+			t.Errorf("compare view lacks %q", want)
 		}
 	}
-	// The group link carries the member names and is escaped exactly once.
-	link := regexp.MustCompile(`href="\?apps=([^&"]+)`).FindStringSubmatch(body)
+	// The group link keeps the panel's state and is escaped exactly once.
+	link := regexp.MustCompile(`href="(/\?[^"]*group=shops[^"]*)"`).FindStringSubmatch(body)
 	if link == nil {
-		t.Fatal("compare page has no group link")
+		t.Fatal("compare view has no group link")
 	}
-	decoded, err := url.QueryUnescape(link[1])
-	if err != nil || decoded != "blog,shop" {
-		t.Errorf("group link apps = %q (decoded %q), want blog,shop", link[1], decoded)
+	target, err := url.Parse(html.UnescapeString(link[1]))
+	if err != nil || target.Query().Get("app") != "shop" || target.Query().Get("view") != "compare" || target.Query().Has("apps") {
+		t.Errorf("group link = %q, want the compare view of shop with the group alone", link[1])
 	}
 	// A group selects all its members.
-	recorder = get(t, handler, "/compare?group=shops")
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "data-compare=\"blog,shop\"") {
+	recorder = get(t, handler, "/?app=shop&view=compare&group=shops")
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "data-compare=\"shop,blog\"") {
 		t.Errorf("group selection failed: %d", recorder.Code)
 	}
-	// Without any parameter the page still renders with the busiest apps.
-	if recorder = get(t, handler, "/compare"); recorder.Code != http.StatusOK {
+	// Without a selection the view still renders, with the app's group.
+	if recorder = get(t, handler, "/?app=shop&view=compare"); recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "data-compare=\"shop,blog\"") {
 		t.Errorf("default compare status = %d", recorder.Code)
 	}
 }
@@ -684,7 +750,7 @@ func TestComparePageShowsExactTotals(t *testing.T) {
 func TestAppPageShowsActiveChecksOnlyWhenEnabled(t *testing.T) {
 	server, st, _, model := newIntegrationServer(t)
 	handler := server.Handler()
-	if body := get(t, handler, "/apps/shop").Body.String(); strings.Contains(body, "Availability checks") {
+	if body := get(t, handler, "/?app=shop").Body.String(); strings.Contains(body, "Availability checks") {
 		t.Error("active checks are off, but the page shows them")
 	}
 	server.cfg.Probe.Enabled = true
@@ -699,15 +765,50 @@ func TestAppPageShowsActiveChecksOnlyWhenEnabled(t *testing.T) {
 	if err := st.AddProbeResult(context.Background(), store.ProbeMinute{RouteID: route.ID, TS: now.Add(-10 * time.Minute), Result: store.ProbeHealthy}); err != nil {
 		t.Fatalf("AddProbeResult() error = %v", err)
 	}
-	body := get(t, handler, "/apps/shop").Body.String()
+	body := get(t, handler, "/?app=shop").Body.String()
 	for _, want := range []string{"Availability checks", "shop.example.com/", "healthy", "synthetic"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("app page lacks %q", want)
+			t.Errorf("app panel lacks %q", want)
 		}
 	}
 	// A route that cannot be checked says why.
 	route.Rule = "Host(`shop.example.com`) && Header(`X-A`, `b`)"
-	if body := get(t, handler, "/apps/shop").Body.String(); !strings.Contains(body, "not checked") {
+	if body := get(t, handler, "/?app=shop").Body.String(); !strings.Contains(body, "not checked") {
 		t.Error("an ineligible route must be listed with a reason")
+	}
+}
+
+// TestFailedSourceIsListedOnce covers a source that failed: it is down and has
+// an incident at the same time, and the attention list names it once, as the
+// incident, with the source's name and its error.
+func TestFailedSourceIsListedOnce(t *testing.T) {
+	server, st, _, _ := newIntegrationServer(t)
+	ctx := context.Background()
+	at := time.Date(2026, 10, 18, 14, 0, 0, 0, time.UTC)
+	if err := st.RecordSourceStatus(ctx, "tlscheck", store.StatusUnavailable, "no TLS check address", at); err != nil {
+		t.Fatalf("RecordSourceStatus() error = %v", err)
+	}
+	if _, err := st.InsertIncident(ctx, store.Incident{Rule: rules.RuleSourceFailed, Subject: "tlscheck",
+		Severity: store.SeverityWarning, OpenedAt: at, Summary: "source failed", Details: []byte(`{}`)}); err != nil {
+		t.Fatalf("InsertIncident() error = %v", err)
+	}
+	data, err := server.loadOverview(ctx)
+	if err != nil {
+		t.Fatalf("loadOverview() error = %v", err)
+	}
+	if len(data.DownSources) != 0 {
+		t.Errorf("down sources = %+v, want none: the incident covers the source", data.DownSources)
+	}
+	var found bool
+	for _, incident := range data.Incidents {
+		if incident.Rule == rules.RuleSourceFailed {
+			found = true
+			if incident.Subject != "Certificate checks" || incident.Summary != "source failed: no TLS check address" {
+				t.Errorf("source incident = %q %q, want the source's label and error", incident.Subject, incident.Summary)
+			}
+		}
+	}
+	if !found {
+		t.Error("the source incident is not listed")
 	}
 }
