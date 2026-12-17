@@ -51,7 +51,8 @@ Paths are reduced to patterns so that `/orders/123` and `/orders/456` count as o
    | only digits | `:n` |
    | a UUID | `:uuid` |
    | 16 or more hex characters | `:hex` |
-   | 24 or more characters mixing letters and digits (tokens, hashes, base64) | `:token` |
+   | a `YYYY-MM-DD` date, alone or followed by a time (release and backup folders) | `:date` |
+   | 24 or more characters mixing letters and digits (tokens, hashes, base64), or 8 or more characters at least half of them digits | `:token` |
 
 3. A last segment with a static file extension (`js`, `mjs`, `css`, `map`, `png`, `jpg`, `jpeg`, `gif`, `webp`, `avif`, `svg`, `ico`, `woff`, `woff2`, `ttf`) becomes `*.<ext>`, so hashed asset names collapse.
 4. Paths deeper than 6 segments keep the first 6 and end in `/…`.
