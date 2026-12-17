@@ -202,19 +202,6 @@ func (s *Store) CancelPendingPages(ctx context.Context, incidentID int64, reason
 	return nil
 }
 
-// WakePagesForSilence brings forward the pages waiting on one silence, so
-// removing a silence takes effect on the next dispatcher tick instead of when
-// the original end time arrives.
-func (s *Store) WakePagesForSilence(ctx context.Context, silenceID int64) error {
-	_, err := s.pool.Exec(ctx, `
-		update pages set due_at = now(), reason = 'silence removed', updated_at = now()
-		where silence_id = $1 and status in ('pending', 'resolving')`, silenceID)
-	if err != nil {
-		return fmt.Errorf("wake pages of silence %d: %w", silenceID, err)
-	}
-	return nil
-}
-
 // Announcements returns how many incident episodes of a (rule, subject,
 // channel) were announced since a time, and when the most recent one was
 // announced. Suppressed attempts do not count: the flap budget is about
