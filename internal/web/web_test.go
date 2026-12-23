@@ -160,6 +160,11 @@ func TestMaskURL(t *testing.T) {
 		{name: "with password", value: "postgres://raedar:secret@postgres:5432/raedar", want: "postgres://raedar:••••••@postgres:5432/raedar"},
 		{name: "without password", value: "postgres://raedar@postgres/raedar", want: "postgres://raedar@postgres/raedar"},
 		{name: "plain", value: "host=postgres user=raedar", want: "host=postgres user=raedar"},
+		{name: "at sign in the password", value: "postgres://raedar:se@cr:et@postgres:5432/raedar", want: "postgres://raedar:••••••@postgres:5432/raedar"},
+		{name: "password parameter", value: "postgres://raedar@postgres/raedar?sslmode=disable&password=secret&pool_max_conns=4", want: "postgres://raedar@postgres/raedar?sslmode=disable&password=••••••&pool_max_conns=4"},
+		{name: "keyword form", value: "host=postgres password=secret user=raedar", want: "host=postgres password=•••••• user=raedar"},
+		{name: "quoted keyword", value: `password = 'my \'long secret' host=postgres`, want: "password = •••••• host=postgres"},
+		{name: "escaped keyword", value: `password=my\ secret host=postgres`, want: "password=•••••• host=postgres"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

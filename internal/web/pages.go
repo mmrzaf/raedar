@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/source/probe"
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -419,7 +421,7 @@ func (s *Server) settings() []setting {
 		if value == "" {
 			return ""
 		}
-		return "••••••"
+		return hidden
 	}
 	settings := []setting{
 		{"RAEDAR_DATABASE_URL", maskURL(cfg.DatabaseURL)},
@@ -437,27 +439,38 @@ func (s *Server) settings() []setting {
 		{"RAEDAR_SMS_HTTP_API_KEY", mask(cfg.Notify.SMS.HTTP.APIKey)},
 		{"RAEDAR_WEBHOOK_SECRET", mask(cfg.Notify.Webhook.Secret)},
 		{"RAEDAR_HEARTBEAT_RECEIVE_TOKEN", mask(cfg.Heartbeat.ReceiveToken)},
-		{"RAEDAR_RETENTION_MINUTE", cfg.Retention.Minute.String()},
-		{"RAEDAR_RETENTION_HOUR", cfg.Retention.Hour.String()},
+		{"RAEDAR_RETENTION_MINUTE", humanize.Duration(cfg.Retention.Minute)},
+		{"RAEDAR_RETENTION_HOUR", humanize.Duration(cfg.Retention.Hour)},
 	}
 	return settings
 }
 
-// maskURL hides the password of a URL.
+// hidden replaces a secret on the About page.
+const hidden = "••••••"
+
+// passwordSetting matches the password settings of a connection string: a
+// query parameter of a URL, or a pair of the keyword form, where the value may
+// be quoted and may escape characters with a backslash.
+var passwordSetting = regexp.MustCompile(`(?i)((?:^|[?&\s])(?:ssl)?password\s*=\s*)(?:'(?:\\.|[^'\\])*'|(?:\\.|[^\s&])+)`)
+
+// maskURL hides the passwords of a URL or of a PostgreSQL connection string in
+// the keyword form.
 func maskURL(value string) string {
-	if value == "" {
-		return ""
+	value = passwordSetting.ReplaceAllString(value, "${1}"+hidden)
+	scheme, rest, found := strings.Cut(value, "://")
+	if !found {
+		return value
 	}
-	if index := strings.Index(value, "://"); index >= 0 {
-		rest := value[index+3:]
-		if at := strings.Index(rest, "@"); at >= 0 {
-			credentials := rest[:at]
-			if colon := strings.Index(credentials, ":"); colon >= 0 {
-				return value[:index+3] + credentials[:colon+1] + "••••••" + rest[at:]
-			}
-		}
+	// The password may contain an @ of its own, so the last one ends it.
+	at := strings.LastIndexByte(rest, '@')
+	if at < 0 {
+		return value
 	}
-	return value
+	user, _, found := strings.Cut(rest[:at], ":")
+	if !found {
+		return value
+	}
+	return scheme + "://" + user + ":" + hidden + rest[at:]
 }
 
 // checkViews returns the active check of every HTTP route of an app, or nil
