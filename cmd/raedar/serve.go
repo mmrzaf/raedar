@@ -458,15 +458,26 @@ func keepLock(ctx context.Context, st lockKeeper, logger *slog.Logger) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			checkCtx, cancel := context.WithTimeout(ctx, lockCheckTimeout)
-			err := st.KeepLock(checkCtx)
-			cancel()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil // stopping
-				}
+			if err := checkLock(ctx, st, logger); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// checkLock verifies the instance lock once. It fails only when another
+// instance holds the lock. A database that does not answer is an outage that
+// Raedar waits out with its buckets in memory, so it is not a reason to stop.
+func checkLock(ctx context.Context, st lockKeeper, logger *slog.Logger) error {
+	checkCtx, cancel := context.WithTimeout(ctx, lockCheckTimeout)
+	defer cancel()
+	err := st.KeepLock(checkCtx)
+	if err == nil || ctx.Err() != nil {
+		return nil
+	}
+	if errors.Is(err, store.ErrLockTaken) {
+		return err
+	}
+	logger.Warn("instance lock not verified, trying again", slog.String("error", err.Error()))
+	return nil
 }

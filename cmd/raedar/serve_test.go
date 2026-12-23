@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -155,5 +157,22 @@ func TestDatabaseWritable(t *testing.T) {
 				t.Errorf("databaseWritable() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// lockFunc is a lock keeper made of a function.
+type lockFunc func() error
+
+func (f lockFunc) KeepLock(context.Context) error { return f() }
+
+func TestCheckLockStopsOnlyForAnotherInstance(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	outage := lockFunc(func() error { return errors.New("connection refused") })
+	if err := checkLock(t.Context(), outage, logger); err != nil {
+		t.Errorf("checkLock() during an outage = %v, want Raedar to keep running", err)
+	}
+	taken := lockFunc(func() error { return fmt.Errorf("take: %w", store.ErrLockTaken) })
+	if err := checkLock(t.Context(), taken, logger); !errors.Is(err, store.ErrLockTaken) {
+		t.Errorf("checkLock() = %v, want ErrLockTaken", err)
 	}
 }

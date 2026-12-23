@@ -30,18 +30,22 @@ func (s *Store) Lock(ctx context.Context) error {
 
 // KeepLock verifies that the instance lock is still held. When the lock
 // connection was lost, KeepLock takes the lock again; a lock taken by another
-// instance in the meantime is reported as ErrLockTaken.
+// instance in the meantime is reported as ErrLockTaken. Any other error means
+// that the database does not answer, and the next call tries again.
 func (s *Store) KeepLock(ctx context.Context) error {
-	if s.lockConn == nil {
-		return errors.New("instance lock not held")
+	if s.lockConn != nil {
+		if err := s.lockConn.Conn().Ping(ctx); err == nil {
+			return nil
+		}
+		s.logger.Warn("instance lock connection lost, taking the lock again")
+		s.lockConn.Release()
+		s.lockConn = nil
 	}
-	if err := s.lockConn.Conn().Ping(ctx); err == nil {
-		return nil
+	if err := s.acquireLock(ctx); err != nil {
+		return err
 	}
-	s.logger.Warn("instance lock connection lost, taking the lock again")
-	s.lockConn.Release()
-	s.lockConn = nil
-	return s.acquireLock(ctx)
+	s.logger.Info("instance lock taken again")
+	return nil
 }
 
 // acquireLock takes the instance advisory lock on a dedicated connection and
