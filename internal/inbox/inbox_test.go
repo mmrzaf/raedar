@@ -3,6 +3,8 @@ package inbox
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/clock"
@@ -352,6 +355,46 @@ func TestNewSourceFollowsTheOutboundProxy(t *testing.T) {
 
 // TestRunLogDoesNotLeakTheBotToken verifies that a failing poll is logged
 // without the request URL, which contains the bot token.
+func TestRunLogsAnOutageOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		calls := 0
+		s := &Source{
+			APIURL: "http://telegram.invalid",
+			Token:  "123:x",
+			HTTP: &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+				if calls++; calls <= 20 {
+					return nil, errors.New("connection refused")
+				}
+				time.Sleep(30 * time.Second) // a long poll without messages
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`))}, nil
+			})},
+			Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			Clock:  clock.System(),
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+		defer cancel()
+		start := time.Now()
+		if err := s.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if failures := strings.Count(logs.String(), "connection refused"); failures != 1 {
+			t.Errorf("an outage of 20 polls was logged %d times, want once", failures)
+		}
+		if !strings.Contains(logs.String(), "telegram answers again") {
+			t.Errorf("the end of the outage was not logged: %s", logs.String())
+		}
+		if time.Since(start) < 30*time.Minute || calls > 60 {
+			t.Errorf("%d polls in %v, want them spaced out", calls, time.Since(start))
+		}
+	})
+}
+
+// roundTripper answers requests without a network.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
 func TestRunLogDoesNotLeakTheBotToken(t *testing.T) {
 	var logs bytes.Buffer
 	s := &Source{

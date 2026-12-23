@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/backoff"
 	"github.com/mmrzaf/raedar/internal/clock"
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/notify"
@@ -94,6 +95,8 @@ type Source struct {
 
 	// Claim takes ownership of an update_id.
 	Claim ClaimFunc
+	// Report takes the outcome of every poll; nil when Telegram was reached.
+	Report func(ctx context.Context, err error)
 	// Dispatcher parses and applies every parsed message and writes the
 	// reply back to the operator.
 	Dispatcher *Dispatcher
@@ -135,13 +138,25 @@ func NewSource(cfg *config.Config, logger *slog.Logger, cl clock.Clock, claim Cl
 	}, nil
 }
 
-// Run polls Telegram until ctx is done. Each successfully processed
+// errConflict is Telegram's answer when two processes poll the same bot.
+var errConflict = errors.New("another process polls this bot")
+
+// retryBase and retryMax space out the polls while Telegram cannot be reached.
+const (
+	retryBase = 5 * time.Second
+	retryMax  = time.Minute
+)
+
+// Run polls Telegram until ctx is done. An outage is logged when it begins,
+// when its reason changes and when it ends. Each successfully processed
 // update has its update_id recorded as seen.
 func (s *Source) Run(ctx context.Context) error {
 	if s.Token == "" {
 		return nil
 	}
 	offset := int64(0)
+	retries := backoff.New(retryBase, retryMax)
+	outage := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -153,10 +168,26 @@ func (s *Source) Run(ctx context.Context) error {
 			if errors.Is(err, context.Canceled) {
 				return nil
 			}
-			s.Logger.Warn("telegram getUpdates", slog.String("error", notify.SafeError(err).Error()))
-			sleep(ctx, 5*time.Second)
+			// A conflict means that another process reads the commands of
+			// the same bot: a fault, but Telegram answers.
+			if errors.Is(err, errConflict) {
+				s.report(ctx, nil)
+			} else {
+				s.report(ctx, err)
+			}
+			if reason := notify.SafeError(err).Error(); reason != outage {
+				outage = reason
+				s.Logger.Warn("telegram getUpdates", slog.String("error", reason))
+			}
+			sleep(ctx, retries.Next())
 			continue
 		}
+		s.report(ctx, nil)
+		if outage != "" {
+			outage = ""
+			s.Logger.Info("telegram answers again")
+		}
+		retries.Reset()
 		// Advance the offset only after the batch is handled; a claim error
 		// leaves it alone so the update is retried instead of lost.
 		failed := false
@@ -221,7 +252,11 @@ func (s *Source) pull(ctx context.Context, offset int64) ([]Message, int64, erro
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<14))
-		return nil, offset, fmt.Errorf("the server answered %s: %s", response.Status, string(body))
+		err := fmt.Errorf("the server answered %s: %s", response.Status, string(body))
+		if response.StatusCode == http.StatusConflict {
+			err = fmt.Errorf("%w: %w", errConflict, err)
+		}
+		return nil, offset, err
 	}
 	var envelope updateEnvelope
 	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&envelope); err != nil {
@@ -256,6 +291,13 @@ func (s *Source) pull(ctx context.Context, offset int64) ([]Message, int64, erro
 		out = append(out, msg)
 	}
 	return out, next, nil
+}
+
+// report passes the outcome of one poll on.
+func (s *Source) report(ctx context.Context, err error) {
+	if s.Report != nil {
+		s.Report(ctx, err)
+	}
 }
 
 // chatAllowed reports whether the chat id is one the operator listens to
