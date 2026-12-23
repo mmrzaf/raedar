@@ -12,6 +12,19 @@ import (
 	"github.com/mmrzaf/raedar/internal/clock"
 )
 
+// The notification channels. Whether they can be reached is recorded like the
+// state of a source, under these names.
+const (
+	Telegram = "telegram"
+	SMS      = "sms"
+	Webhook  = "webhook"
+)
+
+// IsChannel reports whether a source is a notification channel.
+func IsChannel(source string) bool {
+	return source == Telegram || source == SMS || source == Webhook
+}
+
 // Recorder stores the state of a source.
 type Recorder interface {
 	// RecordSourceStatus stores the status of a source and its last error.
@@ -28,6 +41,8 @@ type Reporter struct {
 	mu      sync.Mutex
 	status  string
 	message string
+	// stored reports whether the last report reached the recorder.
+	stored bool
 }
 
 // New returns a reporter for a source.
@@ -36,21 +51,26 @@ func New(source string, recorder Recorder, c clock.Clock, logger *slog.Logger) *
 }
 
 // Report records status and the error behind it, when either differs from the
-// last report. cause is nil for a source that works.
+// last report or that one could not be stored. cause is nil for a source that
+// works.
 func (r *Reporter) Report(ctx context.Context, status string, cause error) {
 	message := ""
 	if cause != nil {
 		message = cause.Error()
 	}
 	r.mu.Lock()
-	changed := r.status != status || r.message != message
+	unchanged := r.stored && r.status == status && r.message == message
 	r.status = status
 	r.message = message
 	r.mu.Unlock()
-	if !changed {
+	if unchanged {
 		return
 	}
-	if err := r.recorder.RecordSourceStatus(ctx, r.source, status, message, r.clock.Now()); err != nil {
+	err := r.recorder.RecordSourceStatus(ctx, r.source, status, message, r.clock.Now())
+	r.mu.Lock()
+	r.stored = err == nil
+	r.mu.Unlock()
+	if err != nil {
 		r.logger.Warn("record source status", slog.String("source", r.source), slog.String("error", err.Error()))
 	}
 }

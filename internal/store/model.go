@@ -469,16 +469,28 @@ func (s *Store) UpdateEvent(ctx context.Context, id int64, title string, data []
 	return nil
 }
 
-// RecordSourceStatus records the state of one source.
+// RecordSourceStatus records the state of one source. updated_at moves only
+// when the source starts or stops working, so it says since when a source
+// fails even while its error message changes.
 func (s *Store) RecordSourceStatus(ctx context.Context, source, status, lastError string, at time.Time) error {
 	_, err := s.pool.Exec(ctx, `
 		insert into source_state (source, status, last_error, updated_at)
 		values ($1, $2, $3, $4)
 		on conflict (source) do update
-		set status = excluded.status, last_error = excluded.last_error, updated_at = excluded.updated_at`,
+		set status = excluded.status, last_error = excluded.last_error,
+		    updated_at = case when (source_state.status = 'ok') = (excluded.status = 'ok')
+		                      then source_state.updated_at else excluded.updated_at end`,
 		source, status, nullableString(lastError), at)
 	if err != nil {
 		return fmt.Errorf("record %s source status: %w", source, err)
+	}
+	return nil
+}
+
+// ForgetSource removes the recorded state of a source that is switched off.
+func (s *Store) ForgetSource(ctx context.Context, source string) error {
+	if _, err := s.pool.Exec(ctx, `delete from source_state where source = $1`, source); err != nil {
+		return fmt.Errorf("forget %s source: %w", source, err)
 	}
 	return nil
 }

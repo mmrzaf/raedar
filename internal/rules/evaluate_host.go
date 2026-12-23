@@ -8,6 +8,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/source/systemd"
 	"github.com/mmrzaf/raedar/internal/source/tlscheck"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -293,22 +294,27 @@ func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// sourceReadings evaluates raedar.source for every recorded source.
+// sourceReadings evaluates raedar.source for every recorded source and
+// notification channel.
 func (e *Engine) sourceReadings(now time.Time, s *snapshot) []reading {
 	readings := make([]reading, 0, len(s.sources))
 	for _, state := range s.sources {
-		details := map[string]any{"status": state.Status, "since": state.UpdatedAt}
+		details := map[string]any{"status": state.Status, "since": state.Since}
 		if state.LastError != nil {
 			details["error"] = *state.LastError
+		}
+		summary := "source failed"
+		if sourcestatus.IsChannel(state.Source) {
+			summary = "cannot be reached"
 		}
 		readings = append(readings, reading{
 			rule:         RuleSourceFailed,
 			subject:      state.Source,
 			severity:     store.SeverityWarning,
-			firing:       state.Status != store.StatusOK && now.Sub(state.UpdatedAt) >= sourceFailedAfter,
+			firing:       state.Status != store.StatusOK && now.Sub(state.Since) >= sourceFailedAfter,
 			alerts:       true,
 			resolveAfter: 0,
-			summary:      "source failed",
+			summary:      summary,
 			details:      details,
 		})
 	}

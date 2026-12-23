@@ -138,7 +138,7 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 			insert into source_state (source, position, status, updated_at)
 			values ($1, $2, 'ok', $3)
 			on conflict (source) do update
-			set position = excluded.position, updated_at = excluded.updated_at`,
+			set position = excluded.position`,
 			flush.Source, flush.Position, flush.At)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {

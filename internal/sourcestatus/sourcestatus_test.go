@@ -67,4 +67,11 @@ func TestReportSurvivesARecorderFailure(t *testing.T) {
 	if got := reporter.Status(); got != "ok" {
 		t.Errorf("Status() = %q, want the reported status even when it could not be stored", got)
 	}
+	// The same status is recorded once the database is back, and only once.
+	recorder.err = nil
+	reporter.Report(context.Background(), "ok", nil)
+	reporter.Report(context.Background(), "ok", nil)
+	if got := len(recorder.stored); got != 2 {
+		t.Errorf("records = %d, want the failed one repeated once", got)
+	}
 }

@@ -30,8 +30,8 @@
   <div class="card">
   {{if .Sources}}
   <div class="table-wrap"><table data-sortable data-table="sources">
-    <thead><tr><th>Source</th><th>Status</th><th>Last error</th><th>Position</th><th>Updated</th></tr></thead>
-    <tbody>{{range .Sources}}<tr><td><strong>{{.Name}}</strong></td><td><span class="badge badge-{{if eq .Status "ok"}}ok{{else if eq .Status "degraded"}}warning{{else}}critical{{end}}">{{.Status}}</span></td><td class="wrap">{{if .LastError}}{{.LastError}}{{else}}<span class="muted">—</span>{{end}}</td><td class="muted small">{{if .Position}}{{.Position}}{{else}}—{{end}}</td><td data-sort="{{unix .UpdatedAt}}">{{relative .UpdatedAt}}</td></tr>{{end}}</tbody>
+    <thead><tr><th>Source</th><th>Status</th><th>Last error</th><th>Position</th><th>Since</th></tr></thead>
+    <tbody>{{range .Sources}}<tr><td><strong>{{.Name}}</strong></td><td><span class="badge badge-{{if eq .Status "ok"}}ok{{else if eq .Status "degraded"}}warning{{else}}critical{{end}}">{{.Status}}</span></td><td class="wrap">{{if .LastError}}{{.LastError}}{{else}}<span class="muted">—</span>{{end}}</td><td class="muted small">{{if .Position}}{{.Position}}{{else}}—{{end}}</td><td data-sort="{{unix .Since}}">{{datetime .Since}}</td></tr>{{end}}</tbody>
   </table></div>
   {{else}}<div class="card-pad empty">No source has reported yet.</div>{{end}}
   </div>

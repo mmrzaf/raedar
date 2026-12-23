@@ -17,7 +17,7 @@ Raedar stores everything in its own PostgreSQL database. Most Docker + Traefik h
 | `containers` | `docker_id` (primary key), `slot_id`, `name`, `image_ref`, `image_id`, `created_at`, `started_at`, `removed_at` |
 | `routes` | `id`, `name` (unique, `name@provider`), `app_id`, `kind` (`http`, `tcp`), `rule`, `domains` (text[]), `tls`, `passthrough`, `origin` (`labels`, `accesslog`), `first_seen`, `last_seen` |
 | `peers` | `name` (primary key), `last_heartbeat` |
-| `source_state` | `source` (primary key), `position` (jsonb: inode, offset and a checksum of the file's first bytes, or last log timestamp), `status`, `last_error`, `updated_at` |
+| `source_state` | `source` (primary key), `position` (jsonb: inode, offset and a checksum of the file's first bytes, or last log timestamp), `status`, `last_error`, `updated_at` (when the source last started or stopped working) |
 
 ### Measurements
 

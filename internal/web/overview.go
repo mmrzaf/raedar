@@ -25,7 +25,7 @@ type sourceView struct {
 	Label     string    `json:"label"`
 	Status    string    `json:"status"`
 	LastError string    `json:"last_error"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Since     time.Time `json:"since"`
 }
 
 // sourceLabels name the sources for people.
@@ -618,7 +618,7 @@ func (s *Server) sourceList(ctx context.Context) ([]sourceView, error) {
 	}
 	views := make([]sourceView, 0, len(states))
 	for _, state := range states {
-		view := sourceView{Name: state.Source, Label: sourceLabels[state.Source], Status: state.Status, UpdatedAt: state.UpdatedAt}
+		view := sourceView{Name: state.Source, Label: sourceLabels[state.Source], Status: state.Status, Since: state.Since}
 		if view.Label == "" {
 			view.Label = state.Source
 		}

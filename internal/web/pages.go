@@ -148,7 +148,7 @@ type sourceStateView struct {
 	Status    string
 	LastError string
 	Position  string
-	UpdatedAt time.Time
+	Since     time.Time
 }
 
 // appChartsData gathers the charts view of an app: its charts, containers,
@@ -271,7 +271,7 @@ func (s *Server) aboutPage(w http.ResponseWriter, request *http.Request) {
 	}
 	var sources []sourceStateView
 	for _, state := range states {
-		view := sourceStateView{Name: state.Source, Status: state.Status, UpdatedAt: state.UpdatedAt}
+		view := sourceStateView{Name: state.Source, Status: state.Status, Since: state.Since}
 		if state.LastError != nil {
 			view.LastError = *state.LastError
 		}

@@ -285,8 +285,8 @@ type SourceState struct {
 	Status string
 	// LastError is the last error message; nil when there is none.
 	LastError *string
-	// UpdatedAt is when the state was written.
-	UpdatedAt time.Time
+	// Since is when the source last started or stopped working.
+	Since time.Time
 }
 
 // SourceStates returns the recorded state of every source.
@@ -299,7 +299,7 @@ func (s *Store) SourceStates(ctx context.Context) ([]SourceState, error) {
 	var states []SourceState
 	for rows.Next() {
 		var state SourceState
-		if err := rows.Scan(&state.Source, &state.Position, &state.Status, &state.LastError, &state.UpdatedAt); err != nil {
+		if err := rows.Scan(&state.Source, &state.Position, &state.Status, &state.LastError, &state.Since); err != nil {
 			return nil, fmt.Errorf("scan source state: %w", err)
 		}
 		states = append(states, state)
