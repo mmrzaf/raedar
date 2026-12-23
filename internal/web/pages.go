@@ -254,7 +254,11 @@ func (s *Server) hostChartsData(request *http.Request, timeRange rangeView) (map
 			events = append(events, event)
 		}
 	}
-	return map[string]any{"Host": host, "Units": units, "Certs": certs, "Range": timeRange, "Events": events}, nil
+	sources, err := s.sourceList(request.Context())
+	if err != nil {
+		return nil, fmt.Errorf("read the sources: %w", err)
+	}
+	return map[string]any{"Host": host, "Units": units, "UnitsRead": unitsRead(sources), "Certs": certs, "Range": timeRange, "Events": events}, nil
 }
 
 // aboutPage renders the about page.

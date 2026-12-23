@@ -79,7 +79,7 @@
 <span class="hs-checks">{{template "hostchecks" .}}</span>
 <span class="chevron" aria-hidden="true"></span>{{end}}
 
-{{define "hostchecks"}}{{$certs := 0}}{{$bad := 0}}{{range .Certs}}{{$certs = 1}}{{if .Attention}}{{$bad = 1}}{{end}}{{end}}{{$failed := 0}}{{range .Units}}{{if eq .ActiveState "failed"}}{{$failed = 1}}{{end}}{{end}}<span class="hs-check{{if $bad}} is-bad{{end}}">{{if $bad}}certificates need attention{{else if $certs}}{{plural (len .Certs) "certificate"}} fine{{else}}no certificates checked{{end}}</span><span class="hs-check{{if $failed}} is-bad{{end}}">{{if $failed}}failed units{{else if .Units}}{{plural (len .Units) "unit"}}, none failed{{else}}no systemd units{{end}}</span>{{end}}
+{{define "hostchecks"}}{{$certs := 0}}{{$bad := 0}}{{range .Certs}}{{$certs = 1}}{{if .Attention}}{{$bad = 1}}{{end}}{{end}}{{$failed := 0}}{{range .Units}}{{if eq .ActiveState "failed"}}{{$failed = 1}}{{end}}{{end}}<span class="hs-check{{if $bad}} is-bad{{end}}">{{if $bad}}certificates need attention{{else if $certs}}{{plural (len .Certs) "certificate"}} fine{{else}}no certificates checked{{end}}</span><span class="hs-check{{if $failed}} is-bad{{end}}">{{if $failed}}failed units{{else if .UnitsRead}}no failed units{{else}}no systemd units{{end}}</span>{{end}}
 
 {{define "approw"}}<span class="app-dot dot-{{.Status}}" title="{{if eq .Status "ok"}}OK{{else}}{{.Status}}{{end}}"></span>
 <span class="app-ident"><strong class="app-name">{{.Name}}</strong>{{if .Domains}}<span class="app-domains">{{range $i, $domain := .Domains}}{{if $i}}, {{end}}{{$domain}}{{end}}</span>{{end}}</span>

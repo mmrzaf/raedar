@@ -3,9 +3,9 @@
 #   docker compose -f compose.yaml -f compose.host.yaml up -d
 #
 # It adds, read-only: the host's root filesystem (disk and inode usage,
-# hostname) and the system D-Bus socket (systemd units and timers). Raedar runs
+# hostname) and the system D-Bus socket (systemd units). Raedar runs
 # unprivileged, so it can only read what is world-readable. Leave this file out
-# and Raedar still works and lists those sources as unavailable.
+# and Raedar still works, without units and with the host source degraded.
 services:
   raedar:
     environment:

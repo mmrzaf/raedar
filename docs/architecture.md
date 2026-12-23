@@ -49,7 +49,7 @@ flowchart LR
 | Aggregator | Keeps open per-minute buckets in memory and writes them to PostgreSQL as additive upserts. |
 | Container collector | Samples CPU, memory and network for every running container. |
 | Host collector | Samples CPU, load, memory, swap and filesystem usage of the host, plus Docker's own disk usage. |
-| systemd collector | Reads unit and timer state from systemd over D-Bus. |
+| systemd collector | Reads unit state from systemd over D-Bus. |
 | Active checks | Optional. Sends one HTTP request per eligible route to Traefik and records healthy, unhealthy or unreachable, kept apart from access-log traffic. See [data-sources.md](data-sources.md#active-checks). |
 | TLS checker | Performs a TLS handshake with Traefik for every routed domain and records what certificate is served. |
 | Heartbeat receiver | Accepts heartbeats from other Raedar instances listed as peers. |

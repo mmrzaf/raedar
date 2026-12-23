@@ -152,6 +152,7 @@
     <thead><tr><th>Unit</th><th>State</th><th>Result</th><th>Since</th></tr></thead>
     <tbody>{{range .Units}}<tr><td>{{.Name}}</td><td><span class="badge badge-{{if eq .ActiveState "failed"}}critical{{else}}ok{{end}}">{{.ActiveState}} / {{.SubState}}</span></td><td>{{if .Result}}{{.Result}}{{if .ExitStatus}} <span class="muted">exit {{.ExitStatus}}</span>{{end}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{if .Since}}{{datetime .Since}}{{else}}<span class="muted">—</span>{{end}}</td></tr>{{end}}</tbody>
   </table></div>
+  {{else if .UnitsRead}}<div class="card-pad empty">No unit has failed.</div>
   {{else}}<div class="card-pad empty">No systemd units recorded. Mount the D-Bus socket or set RAEDAR_SYSTEMD=off.</div>{{end}}
   </div>
 </section>

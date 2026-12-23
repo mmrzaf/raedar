@@ -3,11 +3,13 @@ package web
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/rules"
 	"github.com/mmrzaf/raedar/internal/source/accesslog"
 	"github.com/mmrzaf/raedar/internal/source/containers"
@@ -152,7 +154,10 @@ type overviewData struct {
 	Apps        []appView      `json:"apps"`
 	Certs       []certView     `json:"certs"`
 	Units       []unitView     `json:"units"`
-	Events      []eventView    `json:"events"`
+	// UnitsRead reports whether the units are being read. Units has only
+	// those that failed at some time.
+	UnitsRead bool        `json:"units_read"`
+	Events    []eventView `json:"events"`
 }
 
 // overviewEvents is how many recent events the overview lists.
@@ -211,6 +216,7 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	if data.Units, err = s.unitViews(ctx); err != nil {
 		return nil, err
 	}
+	data.UnitsRead = unitsRead(data.Sources)
 	for _, source := range data.Sources {
 		if source.Status != store.StatusOK && !covered[source.Name] {
 			data.DownSources = append(data.DownSources, source)
@@ -567,6 +573,13 @@ func (s *Server) unitViews(ctx context.Context) ([]unitView, error) {
 			Result: unit.Result, ExitStatus: unit.ExitStatus, Since: unit.Since})
 	}
 	return views, nil
+}
+
+// unitsRead reports whether systemd is being read.
+func unitsRead(sources []sourceView) bool {
+	return slices.ContainsFunc(sources, func(source sourceView) bool {
+		return source.Name == systemd.SourceName && source.Status == store.StatusOK
+	})
 }
 
 // mean returns the average of the values, 0 when there are none.

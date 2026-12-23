@@ -159,8 +159,8 @@ func checkSystemd(ctx context.Context, cfg *config.Config, result *report) {
 		result.add(statusOK, "systemd", "disabled")
 		return
 	}
-	bus, err := systemd.Connect(systemd.BusSocket)
-	if err != nil {
+	bus := systemd.NewBus(systemd.BusSocket)
+	if err := bus.Connect(); err != nil {
 		result.add(statusFail, "systemd", err.Error())
 		return
 	}

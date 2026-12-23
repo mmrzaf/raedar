@@ -125,12 +125,15 @@ func TestUnitUpserts(t *testing.T) {
 	if state != "active" || result != "" || exitStatus != nil {
 		t.Errorf("unit = %q, %q, %v, want the updated state", state, result, exitStatus)
 	}
-	names, err := st.UnitNames(ctx)
-	if err != nil {
-		t.Fatalf("UnitNames() error = %v", err)
+	if err := st.ForgetUnits(ctx, []string{"backup.service"}); err != nil {
+		t.Fatalf("ForgetUnits() error = %v", err)
 	}
-	if len(names) != 1 || names[0] != "backup.service" {
-		t.Errorf("UnitNames() = %v, want the recorded unit", names)
+	units, err := st.Units(ctx)
+	if err != nil {
+		t.Fatalf("Units() error = %v", err)
+	}
+	if len(units) != 0 {
+		t.Errorf("Units() = %v, want the unit removed", units)
 	}
 }
 

@@ -135,16 +135,20 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if enabled, err := systemd.Enabled(cfg.Host.Systemd, systemd.BusAvailable()); err != nil {
 		return err
 	} else if enabled {
-		bus, err := systemd.Connect(systemd.BusSocket)
-		if err != nil {
-			if cfg.Host.Systemd == config.SystemdOn {
-				return fmt.Errorf("connect to systemd: %w", err)
-			}
-			logger.Warn("systemd is unavailable", slog.String("error", err.Error()))
-			recordStatus(ctx, st, systemd.SourceName, store.StatusUnavailable, err, logger)
-		} else {
-			defer bus.Close()
-			start(systemd.New(bus, st, logger, clock.System(), cfg.Host.SystemdIgnore, cfg.Host.SystemdCritical).Run)
+		// The bus connects by itself, so in auto mode a host whose D-Bus is not
+		// ready yet only delays the first read.
+		bus := systemd.NewBus(systemd.BusSocket)
+		defer bus.Close()
+		if err := bus.Connect(); err != nil && cfg.Host.Systemd == config.SystemdOn {
+			return fmt.Errorf("connect to systemd: %w", err)
+		}
+		start(systemd.New(bus, st, logger, clock.System(), cfg.Host.SystemdIgnore, cfg.Host.SystemdCritical).Run)
+	} else if err := forgetSystemd(ctx, st); err != nil {
+		return err
+	}
+	if !cfg.Probe.Enabled {
+		if err := st.ForgetSource(ctx, probe.SourceName); err != nil {
+			return err
 		}
 	}
 	notification, err := notify.New(cfg, st, discoverer, logger, clock.System())
@@ -397,16 +401,32 @@ func nextTimeOfDay(now time.Time, location *time.Location, hour, minute int) tim
 	return next
 }
 
-// recordStatus records an unavailable source at startup.
-func recordStatus(ctx context.Context, st *store.Store, source, status string, cause error, logger *slog.Logger) {
-	if err := st.RecordSourceStatus(ctx, source, status, cause.Error(), clock.System().Now()); err != nil {
-		logger.Warn("record source status", slog.String("source", source), slog.String("error", err.Error()))
+// forgetSystemd removes what the systemd source recorded before it was
+// switched off. Nothing would update it, and a failed unit would stay an open
+// incident.
+func forgetSystemd(ctx context.Context, st *store.Store) error {
+	units, err := st.Units(ctx)
+	if err != nil {
+		return err
 	}
+	names := make([]string, 0, len(units))
+	for _, unit := range units {
+		names = append(names, unit.Name)
+	}
+	if err := st.ForgetUnits(ctx, names); err != nil {
+		return err
+	}
+	return st.ForgetSource(ctx, systemd.SourceName)
+}
+
+// lockKeeper verifies the instance lock and takes it again when it was lost.
+type lockKeeper interface {
+	KeepLock(ctx context.Context) error
 }
 
 // keepLock verifies the instance lock every lockCheckInterval until ctx is
-// done or the lock is lost.
-func keepLock(ctx context.Context, st *store.Store, logger *slog.Logger) error {
+// done or another instance took it.
+func keepLock(ctx context.Context, st lockKeeper, logger *slog.Logger) error {
 	ticker := time.NewTicker(lockCheckInterval)
 	defer ticker.Stop()
 	for {

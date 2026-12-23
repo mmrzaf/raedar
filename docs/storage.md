@@ -50,7 +50,7 @@ These hold synthetic checks only and are separate from `route_minute`, which des
 
 | Table | Content |
 |---|---|
-| `units` | Current state of the systemd units Raedar has seen; units not seen for 7 days are dropped: `name`, `active_state`, `sub_state`, `result`, `exit_status`, `since`, `last_seen` |
+| `units` | Current state of the systemd units that failed at some time; units not seen for 7 days are dropped: `name`, `active_state`, `sub_state`, `result`, `exit_status`, `since`, `last_seen` |
 | `certs` | Latest check per domain: `domain`, `route_id`, `checked_at`, `status`, `not_after`, `issuer`, `subject`, `sans`, `error` |
 | `baselines` | `route_id`, `hour_of_day` (0–23 in `RAEDAR_TZ`), `error_rate`, `p95_ms`, `days_used`, `computed_at` |
 | `events` | `id`, `ts`, `kind`, `severity`, `app_id`, `slot_id`, `route_id`, `subject`, `title`, `data` (jsonb), `parent_id` (the deploy a container step belongs to) |

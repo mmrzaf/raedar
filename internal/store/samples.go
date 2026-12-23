@@ -204,21 +204,17 @@ func (s *Store) UpsertUnit(ctx context.Context, unit Unit) error {
 	return nil
 }
 
-// UnitNames returns the names of the units that are recorded.
-func (s *Store) UnitNames(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `select name from units`)
-	if err != nil {
-		return nil, fmt.Errorf("read unit names: %w", err)
+// ForgetUnits removes the rows of units that are no longer read.
+func (s *Store) ForgetUnits(ctx context.Context, names []string) error {
+	if _, err := s.pool.Exec(ctx, `delete from units where name = any($1)`, names); err != nil {
+		return fmt.Errorf("forget units: %w", err)
 	}
-	defer rows.Close()
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read unit names: %w", err)
-	}
-	return names, nil
+	return nil
 }
 
-// UpsertCert records the latest check of one domain.
+// UpsertCert records the latest check of one domain. A check that could not
+// connect says nothing about the certificate, so what the last successful one
+// saw is kept.
 func (s *Store) UpsertCert(ctx context.Context, cert Cert) error {
 	sans := cert.SANs
 	if sans == nil {

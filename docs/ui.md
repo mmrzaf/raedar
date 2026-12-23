@@ -75,7 +75,7 @@ For seeing when things tend to happen. In an app's panel the subject is the app,
 
 ### Host: Now
 
-Charts of CPU, load average, memory available, swap used and each filesystem's used space; the events of no app in the range (systemd units, certificates, data sources); Docker disk usage (images, reclaimable, build cache, volumes, container layers); every checked certificate with its status, issuer, expiry and last check; and the systemd units with their state, result and since when.
+Charts of CPU, load average, memory available, swap used and each filesystem's used space; the events of no app in the range (systemd units, certificates, data sources); Docker disk usage (images, reclaimable, build cache, volumes, container layers); every checked certificate with its status, issuer, expiry and last check; and the systemd units that failed at some time, with their state, result and since when.
 
 ### Events
 
