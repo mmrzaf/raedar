@@ -303,10 +303,11 @@ func parseProxyFor(s string) ([]string, error) {
 }
 
 // parseChannels parses a list of notification channels: telegram, sms or
-// webhook. The value none means no channel at all.
+// webhook. The value none means no channel at all, which is an empty list and
+// not nil: nil means the variable was left at its default.
 func parseChannels(s string) ([]string, error) {
 	if strings.EqualFold(strings.TrimSpace(s), "none") {
-		return nil, nil
+		return []string{}, nil
 	}
 	items := parseList(s)
 	for i, item := range items {

@@ -295,12 +295,12 @@ func (s *Server) aboutPage(w http.ResponseWriter, request *http.Request) {
 // secrets.
 func (s *Server) notificationView() notifyView {
 	view := notifyView{
-		Warning:  strings.Join(s.cfg.Notify.WarningChannels, ", "),
+		Warning:  channelList(s.cfg.Notify.WarningChannels),
 		Critical: "all configured",
 		Digest:   "disabled",
 	}
 	if s.cfg.Notify.CriticalChannels != nil {
-		view.Critical = strings.Join(s.cfg.Notify.CriticalChannels, ", ")
+		view.Critical = channelList(s.cfg.Notify.CriticalChannels)
 	}
 	if s.cfg.Notify.DigestAt != nil {
 		view.Digest = fmt.Sprintf("%02d:%02d to %s", s.cfg.Notify.DigestAt.Hour,
@@ -331,6 +331,14 @@ func (s *Server) notificationView() notifyView {
 		view.Channels = append(view.Channels, entry)
 	}
 	return view
+}
+
+// channelList names the channels of one kind of message.
+func channelList(channels []string) string {
+	if len(channels) == 0 {
+		return "none"
+	}
+	return strings.Join(channels, ", ")
 }
 
 // rangePresets returns the documented time range presets.

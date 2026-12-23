@@ -79,7 +79,7 @@ See [notifications.md](notifications.md) for channel details.
 | Variable | Default | Meaning |
 |---|---|---|
 | `RAEDAR_NOTIFY_WARNING` | `none` | Channels for warning pages; `none` keeps warnings in the digest only. Unconfigured channels are skipped. |
-| `RAEDAR_NOTIFY_CRITICAL` | all configured | Channels for critical incidents. |
+| `RAEDAR_NOTIFY_CRITICAL` | all configured | Channels for critical incidents; `none` turns critical pages off. |
 | `RAEDAR_DIGEST_AT` | `09:00` | Time of the daily digest. Empty disables it. |
 | `RAEDAR_DIGEST_CHANNELS` | `telegram,webhook` | Channels for the digest. |
 | `RAEDAR_RATE_LIMIT` | `30` | Messages per hour per channel. |

@@ -19,7 +19,7 @@
   <div class="section-head"><h2>Notifications</h2></div>
   <div class="card"><div class="table-wrap"><table class="kv"><tbody>
     {{range .Notify.Channels}}<tr><th>{{.Name}}</th><td>{{if .Configured}}configured, {{.Route}}{{else}}<span class="muted">not configured</span>{{end}}</td></tr>{{end}}
-    <tr><th>Warnings</th><td>{{if .Notify.Warning}}{{.Notify.Warning}}{{else}}none{{end}}</td></tr>
+    <tr><th>Warnings</th><td>{{.Notify.Warning}}</td></tr>
     <tr><th>Critical</th><td>{{.Notify.Critical}}</td></tr>
     <tr><th>Digest</th><td>{{.Notify.Digest}}</td></tr>
     <tr><th>Proxy</th><td>{{.Notify.Proxy}}</td></tr>
