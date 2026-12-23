@@ -158,8 +158,8 @@ func TestTelegramChannel(t *testing.T) {
 	if form.Get("chat_id") != "42" || form.Get("text") != "hello" {
 		t.Errorf("form = %v, want the chat and the text", form)
 	}
-	if form.Get("parse_mode") != "HTML" || form.Get("disable_web_page_preview") != "true" {
-		t.Errorf("form = %v, want HTML and no link previews", form)
+	if form.Get("disable_web_page_preview") != "true" {
+		t.Errorf("form = %v, want no link previews", form)
 	}
 	if second, err := url.ParseQuery(requests[1].body); err != nil || second.Get("chat_id") != "-1007" {
 		t.Errorf("second request chat = %v, want -1007", second)

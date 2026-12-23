@@ -32,7 +32,7 @@ A subject that opens repeatedly can flood a channel even when its opening pages 
 | `RAEDAR_TELEGRAM_CHAT_IDS` | Comma-separated chat IDs: a user, a group or a channel the bot can post to. |
 | `RAEDAR_TELEGRAM_API_URL` | Bot API base URL. Default `https://api.telegram.org`. Set it to use a self-hosted Bot API server or a relay. |
 
-Messages are sent with `sendMessage`, HTML formatting and link previews disabled. Each block starts with 🔴 (critical), 🟠 (warning) or ✅ (resolved).
+Messages are sent with `sendMessage` as plain text, without link previews, and cut at Telegram's limit of 4096 characters. Each block starts with 🔴 (critical), 🟠 (warning) or ✅ (resolved).
 
 ## SMS
 
@@ -220,11 +220,11 @@ Durations use the configuration syntax: `30s`, `5m`, `2h`, `14d`, and a mute las
 
 ## Delivery
 
-- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot with HTTP 400 or 403, such as a chat the bot was removed from, is not retried: its page is cancelled and the reason is shown with the incident. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible with the incident. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
+- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot (HTTP 403, or 400 "chat not found"), such as a chat the bot was removed from or a chat ID that does not exist, is not retried: its page is cancelled and the reason is shown with the incident. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible with the incident. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
 - **Rate limits.** Per channel, at most `RAEDAR_RATE_LIMIT` messages per hour (30 by default) and at most `RAEDAR_SMS_RATE_LIMIT` per hour for SMS (10 by default). A page beyond the limit stays pending and goes out when the window allows it.
 - **Timeouts.** Each request has a 15-second timeout.
 - **Proxy.** `RAEDAR_OUTBOUND_PROXY` (an `http://` or `socks5://` URL) sends the outbound requests selected by `RAEDAR_OUTBOUND_PROXY_FOR` through a proxy. The setting names any of `telegram`, `sms`, `webhook` and `heartbeat`; `all` (the default) sends every request through it. A server that can reach its SMS provider directly but not Telegram sets `RAEDAR_OUTBOUND_PROXY_FOR=telegram,webhook,heartbeat`. The proxy does not affect the Docker API or PostgreSQL. This is for servers whose direct outbound access is blocked or filtered. The standard `HTTPS_PROXY` variable is ignored on purpose, so it cannot accidentally route Docker API calls through a proxy.
 
 ## Testing
 
-`raedar notify-test` sends a test message to every configured channel, or to one with `--channel telegram`, and prints the result of each delivery. It uses the same configuration as the running service, so it is normally run as `docker exec raedar raedar notify-test`.
+`raedar notify-test` sends a test message to every configured channel, or to one with `--channel telegram`, and prints the result of each delivery. It uses the same configuration as the running service, so it is normally run as `docker compose exec raedar raedar notify-test`.
