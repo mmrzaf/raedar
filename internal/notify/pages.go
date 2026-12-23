@@ -29,7 +29,14 @@ const (
 	// oneShotMaxAge is how long a crash or other one-shot event may wait for
 	// a page before it becomes stale.
 	oneShotMaxAge = 24 * time.Hour
+	// resolutionMaxAge is how long a resolution is retried before it is stale.
+	resolutionMaxAge = 24 * time.Hour
 )
+
+// reasonNotRouted is why a page is cancelled when the incident's severity no
+// longer goes to its channel. It is the one cancellation the planner takes
+// back by itself, when the severity routes there again.
+const reasonNotRouted = "not routed"
 
 // pageTarget is one channel and recipient a page can go to.
 type pageTarget struct {
@@ -149,7 +156,7 @@ func (n *Notifier) reconcileIncident(ctx context.Context, incident store.Inciden
 			continue
 		}
 		if _, ok := routed[pageKey(Kind(page.Channel), page.Recipient)]; !ok {
-			if err := n.store.CancelPage(ctx, page.ID, "not routed"); err != nil {
+			if err := n.store.CancelPage(ctx, page.ID, reasonNotRouted); err != nil {
 				return err
 			}
 		}
@@ -216,11 +223,22 @@ func (n *Notifier) seedPage(ctx context.Context, incident store.Incident, target
 	return err
 }
 
-// advancePage moves an existing page towards its next message.
+// advancePage moves an existing page towards its next message. An incident
+// that got worse is news whatever happened to the page before, so it goes out
+// as an escalation, which the pager cooldown and the flap budget let through.
 func (n *Notifier) advancePage(ctx context.Context, incident store.Incident, page store.Page, now time.Time) error {
 	switch page.Status {
 	case store.PageCancelled:
-		return nil
+		if severityLevel(incident.Severity) > severityLevel(page.Severity) {
+			return n.escalatePage(ctx, incident, page, now)
+		}
+		if page.Reason != reasonNotRouted {
+			return nil
+		}
+		page.Status = store.PagePending
+		page.DueAt = now
+		page.Reason = "routed again"
+		return n.store.UpdatePage(ctx, page)
 	case store.PageResolved:
 		if incident.ResolvedAt != nil {
 			return nil
@@ -245,32 +263,30 @@ func (n *Notifier) advancePage(ctx context.Context, incident store.Incident, pag
 		return n.store.UpdatePage(ctx, page)
 	case store.PageAnnounced:
 		if severityLevel(incident.Severity) > severityLevel(page.Severity) {
-			page.Status = store.PagePending
-			page.Kind = store.DeliveryEscalated
-			page.Severity = incident.Severity
-			page.DueAt = now
-			page.Reason = "escalated"
-			page.SilenceID = nil
-			n.logger.Warn("escalation queued", slog.Int64("incident", incident.ID),
-				slog.String("rule", incident.Rule), slog.String("subject", incident.Subject),
-				slog.String("channel", page.Channel), slog.String("recipient", page.Recipient))
-			return n.store.UpdatePage(ctx, page)
+			return n.escalatePage(ctx, incident, page, now)
 		}
 		return nil
 	case store.PagePending:
 		if severityLevel(incident.Severity) > severityLevel(page.Severity) {
-			page.Severity = incident.Severity
-			page.DueAt = now
-			page.Reason = "escalated"
-			page.SilenceID = nil
-			if page.AnnouncedAt != nil {
-				page.Kind = store.DeliveryEscalated
-			}
-			return n.store.UpdatePage(ctx, page)
+			return n.escalatePage(ctx, incident, page, now)
 		}
 		return nil
 	}
 	return nil
+}
+
+// escalatePage queues the message that an incident became more severe.
+func (n *Notifier) escalatePage(ctx context.Context, incident store.Incident, page store.Page, now time.Time) error {
+	page.Status = store.PagePending
+	page.Kind = store.DeliveryEscalated
+	page.Severity = incident.Severity
+	page.DueAt = now
+	page.Reason = "escalated"
+	page.SilenceID = nil
+	n.logger.Warn("escalation queued", slog.Int64("incident", incident.ID),
+		slog.String("rule", incident.Rule), slog.String("subject", incident.Subject),
+		slog.String("channel", page.Channel), slog.String("recipient", page.Recipient))
+	return n.store.UpdatePage(ctx, page)
 }
 
 // routedTargets returns every channel and recipient the severity routes to.
@@ -350,6 +366,10 @@ func (n *Notifier) deliverDue(ctx context.Context) {
 		if page.Kind != store.DeliveryResolved && incident.OneShot && incident.ResolvedAt != nil &&
 			now.Sub(incident.OpenedAt) > oneShotMaxAge {
 			n.cancelPage(ctx, page, "stale one-shot", now)
+			continue
+		}
+		if page.Kind == store.DeliveryResolved && now.Sub(*incident.ResolvedAt) > resolutionMaxAge {
+			n.cancelPage(ctx, page, "stale resolution", now)
 			continue
 		}
 		channel := n.channels[Kind(page.Channel)]
@@ -588,7 +608,8 @@ func (n *Notifier) waitPage(ctx context.Context, page store.Page, decision Decis
 	if err := n.store.UpdatePage(ctx, page); err != nil {
 		n.logger.Warn("dispatcher: wait page", slog.Int64("page", page.ID), slog.String("error", err.Error()))
 	}
-	if page.Status == store.PagePending || page.Status == store.PageResolving {
+	// The policy is evaluated again every minute; only a new reason is news.
+	if changed {
 		n.logger.Info("page delayed", slog.Int64("incident", page.IncidentID),
 			slog.Int64("page", page.ID), slog.String("channel", page.Channel),
 			slog.String("recipient", page.Recipient), slog.String("reason", decision.Reason),
@@ -689,11 +710,7 @@ func (n *Notifier) alertsAllowed(appID *int64) bool {
 	if appID == nil || n.model == nil {
 		return true
 	}
-	model := n.model.Model()
-	if model == nil {
-		return true
-	}
-	for _, app := range model.Apps {
+	for _, app := range n.model.Model().Apps {
 		if app.ID == *appID {
 			return app.Alerts
 		}
