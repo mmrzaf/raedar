@@ -106,7 +106,7 @@ func (s *Source) Run(ctx context.Context) error {
 		if err := s.collect(ctx); err != nil {
 			s.logger.Warn("host sample failed", slog.String("error", err.Error()))
 		}
-		next = s.clock.After(s.interval)
+		next = s.clock.After(clock.UntilNext(s.clock.Now(), s.interval))
 	}
 }
 

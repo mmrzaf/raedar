@@ -30,3 +30,11 @@ func (system) Now() time.Time {
 func (system) After(d time.Duration) <-chan time.Time {
 	return time.After(d)
 }
+
+// UntilNext returns how long to wait before the sample of the next interval,
+// a little after the interval begins. Waiting a whole interval after each
+// sample instead would drift by the time the sample takes, and now and then
+// skip a minute.
+func UntilNext(now time.Time, interval time.Duration) time.Duration {
+	return now.Truncate(interval).Add(interval + interval/12).Sub(now)
+}
