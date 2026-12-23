@@ -105,12 +105,14 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 		s.windows[length] = windows
 	}
 	end := now.Truncate(time.Minute)
-	errors, err := e.store.PathWindows(ctx, end.Add(-routeErrorsWindow), end)
+	// Paths are stored in 10-minute windows, so the one the rule's window
+	// starts in is part of it.
+	errors, err := e.store.PathWindows(ctx, end.Add(-routeErrorsWindow).Truncate(store.PathWindowLength), end)
 	if err != nil {
 		return nil, err
 	}
 	s.pathErrors = topByErrors(errors)
-	slow, err := e.store.PathWindows(ctx, end.Add(-routeSlowWindow), end)
+	slow, err := e.store.PathWindows(ctx, end.Add(-routeSlowWindow).Truncate(store.PathWindowLength), end)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +273,7 @@ func topByLatency(windows []store.PathWindowSummary, minRequests int64) map[int6
 		p95, _ := window.Latency.Percentile(95)
 		current, ok := top[window.RouteID]
 		if !ok || p95 > current.p95 {
-			top[window.RouteID] = pathTop{pattern: window.Pattern, requests: window.Requests, p95: p95}
+			top[window.RouteID] = pathTop{path: window.Method + " " + window.Pattern, requests: window.Requests, p95: p95}
 		}
 	}
 	return top
@@ -384,21 +386,22 @@ func (e *Engine) routeErrorReading(info *routeInfo, s *snapshot, minRate config.
 		"domains":  info.route.Domains,
 	}
 	if top, ok := s.pathErrors[info.routeID]; ok && top.s5xx > 0 {
-		reading.details["path"] = top.pattern
+		reading.details["path"] = top.path
 		reading.details["path_errors"] = top.s5xx
 		reading.details["path_requests"] = top.requests
 	}
 	return reading
 }
 
-// routeSlowReading evaluates route.slow for one route.
-func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Duration, severity store.Severity, down bool) reading {
+// routeSlowReading evaluates route.slow for one route. It is a warning for
+// critical apps too: a slow app still answers.
+func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Duration, down bool) reading {
 	reading := reading{
 		rule:         RuleRouteSlow,
 		subject:      info.route.Name,
 		appID:        appIDOf(info.app),
 		routeID:      idOf(info.routeID),
-		severity:     severity,
+		severity:     store.SeverityWarning,
 		alerts:       alertsOf(info.app),
 		openAfter:    routeSlowOpenAfter,
 		resolveAfter: e.cfg.Rules.ResolveAfter,
@@ -438,7 +441,7 @@ func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Dura
 		"long_request_ms": float64(e.cfg.Rules.LongRequest) / float64(time.Millisecond),
 	}
 	if top, ok := s.pathSlow[info.routeID]; ok {
-		reading.details["path"] = top.pattern
+		reading.details["path"] = top.path
 		reading.details["path_p95_ms"] = top.p95
 		reading.details["path_requests"] = top.requests
 	}

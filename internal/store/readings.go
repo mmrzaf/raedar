@@ -62,6 +62,8 @@ func (s *Store) RouteWindows(ctx context.Context, from, to time.Time) ([]RouteWi
 type PathWindowSummary struct {
 	// RouteID is the route.
 	RouteID int64
+	// Method is the request method.
+	Method string
 	// Pattern is the normalized request path.
 	Pattern string
 	// Requests counts the requests.
@@ -72,13 +74,14 @@ type PathWindowSummary struct {
 	Latency Histogram
 }
 
-// PathWindows sums the path windows of every route and pattern over a window.
+// PathWindows sums the path windows of every route, method and pattern over a
+// window.
 func (s *Store) PathWindows(ctx context.Context, from, to time.Time) ([]PathWindowSummary, error) {
 	rows, err := s.pool.Query(ctx, `
-		select route_id, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
+		select route_id, method, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
 		from path_window
 		where ts >= $1 and ts < $2
-		group by route_id, pattern`, from, to)
+		group by route_id, method, pattern`, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("read path windows: %w", err)
 	}
@@ -89,7 +92,7 @@ func (s *Store) PathWindows(ctx context.Context, from, to time.Time) ([]PathWind
 			window    PathWindowSummary
 			histogram []int32
 		)
-		if err := rows.Scan(&window.RouteID, &window.Pattern, &window.Requests, &window.S4xx, &window.S5xx, &histogram); err != nil {
+		if err := rows.Scan(&window.RouteID, &window.Method, &window.Pattern, &window.Requests, &window.S4xx, &window.S5xx, &histogram); err != nil {
 			return nil, fmt.Errorf("scan path window: %w", err)
 		}
 		if window.Latency, err = LoadHistogram(histogram); err != nil {

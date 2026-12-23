@@ -349,7 +349,7 @@ func TestRouteErrorsRule(t *testing.T) {
 		t.Errorf("incident = %+v, want a warning 5xx incident", incident)
 	}
 	payload := incidentPayload(t, incident)
-	if payload["path"] != "/api/checkout" {
+	if payload["path"] != "POST /api/checkout" {
 		t.Errorf("details path = %v, want the path with the most errors", payload["path"])
 	}
 	changes := env.changes()
@@ -448,7 +448,7 @@ func TestRouteSlowRule(t *testing.T) {
 	if incident.Summary != "slow responses" {
 		t.Errorf("summary = %q, want slow responses", incident.Summary)
 	}
-	if incidentPayload(t, incident)["path"] != "/api/checkout" {
+	if incidentPayload(t, incident)["path"] != "POST /api/checkout" {
 		t.Error("details do not name the slowest path")
 	}
 }
