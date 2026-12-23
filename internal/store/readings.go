@@ -190,17 +190,25 @@ func (s *Store) LatestEventByApp(ctx context.Context, kinds ...EventKind) (map[i
 	return latest, nil
 }
 
-// LatestEventTime returns the time of the newest event of one kind, or the
-// zero time when there is none.
-func (s *Store) LatestEventTime(ctx context.Context, kind EventKind) (time.Time, error) {
-	var at *time.Time
-	if err := s.pool.QueryRow(ctx, `select max(ts) from events where kind = $1`, kind).Scan(&at); err != nil {
-		return time.Time{}, fmt.Errorf("read latest %s event: %w", kind, err)
+// LatestEventID returns the ID of the newest stored event of one kind, 0 when
+// there is none.
+func (s *Store) LatestEventID(ctx context.Context, kind EventKind) (int64, error) {
+	var id int64
+	if err := s.pool.QueryRow(ctx, `select coalesce(max(id), 0) from events where kind = $1`, kind).Scan(&id); err != nil {
+		return 0, fmt.Errorf("read latest %s event: %w", kind, err)
 	}
-	if at == nil {
-		return time.Time{}, nil
+	return id, nil
+}
+
+// EventsAfter returns the events of one kind stored after the event with the
+// given ID, in the order they were stored.
+func (s *Store) EventsAfter(ctx context.Context, kind EventKind, id int64) ([]Event, error) {
+	events, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where kind = $1 and id > $2 order by id`, kind, id)
+	if err != nil {
+		return nil, fmt.Errorf("read %s events: %w", kind, err)
 	}
-	return at.UTC(), nil
+	return events, nil
 }
 
 // Units returns every recorded unit.
