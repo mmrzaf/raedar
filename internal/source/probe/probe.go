@@ -99,9 +99,6 @@ type job struct {
 // jobs lists the eligible routes in a stable order.
 func (c *Checker) jobs() []job {
 	model := c.model.Model()
-	if model == nil {
-		return nil
-	}
 	names := make([]string, 0, len(model.Routes))
 	for name := range model.Routes {
 		names = append(names, name)
