@@ -166,7 +166,7 @@ The image's entry point is the `raedar` binary.
 | Command | Purpose |
 |---|---|
 | `raedar serve` | Run the service. Default when no command is given. |
-| `raedar check` | Validate configuration and test every source and channel connection (without sending messages), then print a report. |
+| `raedar check` | Validate configuration, test every source and ask Telegram whether the bot is reachable (without sending messages), then print a report. The SMS and webhook channels can only be tested with `raedar notify-test`. |
 | `raedar notify-test [--channel <name>]` | Send a test message. |
 | `raedar healthcheck` | Exit 0 when `/healthz` answers `200`. Used as the container healthcheck, because the image contains no shell or curl. |
 | `raedar version` | Print the version. |

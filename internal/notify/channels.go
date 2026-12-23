@@ -446,6 +446,24 @@ func sendJSON(client *http.Client, request *http.Request, out any) error {
 	return nil
 }
 
+// CheckTelegram asks the Bot API who the bot is, over the same route the
+// messages take. It sends no message.
+func CheckTelegram(ctx context.Context, cfg *config.Config) error {
+	client, err := OutboundClient(cfg, cfg.UsesProxy(config.ProxyTargetTelegram))
+	if err != nil {
+		return err
+	}
+	telegram := cfg.Notify.Telegram
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, telegram.APIURL+"/bot"+telegram.Token+"/getMe", nil)
+	if err != nil {
+		return SafeError(err)
+	}
+	if err := send(client, request); err != nil {
+		return SafeError(err)
+	}
+	return nil
+}
+
 // SafeError removes the request URL from an error, because URLs can contain
 // secrets such as a Telegram bot token. Log errors from outbound requests
 // through it.

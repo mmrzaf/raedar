@@ -131,7 +131,7 @@ Only some requests may need the proxy. `RAEDAR_OUTBOUND_PROXY_FOR` lists the one
       RAEDAR_OUTBOUND_PROXY_FOR: telegram,webhook,heartbeat
 ```
 
-`raedar check` lists each configured channel and whether it goes through the proxy.
+`raedar check` lists each configured channel and whether it goes through the proxy, and warns when Telegram does not answer over that route.
 
 ## Optional: hosts with resource slices
 

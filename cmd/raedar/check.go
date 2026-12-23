@@ -6,10 +6,12 @@ import (
 	"io"
 	"net"
 	"os"
+	"slices"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/docker"
+	"github.com/mmrzaf/raedar/internal/notify"
 	"github.com/mmrzaf/raedar/internal/source/systemd"
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -63,7 +65,7 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer) int 
 	checkAccessLog(ctx, cfg, result)
 	checkSystemd(ctx, cfg, result)
 	checkTLS(cfg, result)
-	checkChannels(cfg, result)
+	checkChannels(ctx, cfg, result)
 	if result.failed {
 		return exitError
 	}
@@ -136,13 +138,19 @@ func checkAccessLog(ctx context.Context, cfg *config.Config, result *report) {
 		result.add(statusOK, "access log", "read from the Traefik container output"+suffix)
 		return
 	}
-	info, err := os.Stat(path)
+	file, err := os.Open(path)
+	if err != nil {
+		result.add(statusFail, "access log", err.Error())
+		return
+	}
+	defer file.Close()
+	info, err := file.Stat()
 	if err != nil {
 		result.add(statusFail, "access log", err.Error())
 		return
 	}
 	if info.IsDir() {
-		result.add(statusOK, "access log", fmt.Sprintf("directory %s%s", path, suffix))
+		result.add(statusFail, "access log", path+" is a directory; RAEDAR_ACCESSLOG_PATH must name the file")
 		return
 	}
 	result.add(statusOK, "access log", fmt.Sprintf("file %s%s", path, suffix))
@@ -183,9 +191,11 @@ func checkTLS(cfg *config.Config, result *report) {
 	result.add(statusOK, "tls", cfg.Docker.TLSCheckAddr+" accepts connections")
 }
 
-// checkChannels lists the configured notification channels.
-func checkChannels(cfg *config.Config, result *report) {
-	configured := 0
+// checkChannels lists the configured notification channels and asks Telegram
+// whether it can be reached. An unreachable channel is a warning, because
+// Raedar keeps the pages and sends them when the channel is back.
+func checkChannels(ctx context.Context, cfg *config.Config, result *report) {
+	configured := map[string]bool{}
 	route := func(target string) string {
 		if cfg.UsesProxy(target) {
 			return "through the outbound proxy"
@@ -193,22 +203,47 @@ func checkChannels(cfg *config.Config, result *report) {
 		return "direct"
 	}
 	if cfg.Notify.Telegram.Token != "" && len(cfg.Notify.Telegram.ChatIDs) > 0 {
-		configured++
-		result.add(statusOK, "telegram", "configured, "+route(config.ProxyTargetTelegram))
+		configured["telegram"] = true
+		ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+		defer cancel()
+		if err := notify.CheckTelegram(ctx, cfg); err != nil {
+			result.add(statusWarn, "telegram", fmt.Sprintf("cannot be reached (%s), so no message arrives: %v", route(config.ProxyTargetTelegram), err))
+		} else {
+			result.add(statusOK, "telegram", "the bot answers, "+route(config.ProxyTargetTelegram))
+		}
 	}
 	if cfg.Notify.SMS.HTTP.URL != "" && len(cfg.Notify.SMS.To) > 0 {
-		configured++
+		configured["sms"] = true
 		result.add(statusOK, "sms", "configured (generic HTTP), "+route(config.ProxyTargetSMS))
 	}
 	if cfg.Notify.Webhook.URL != "" {
-		configured++
+		configured["webhook"] = true
 		result.add(statusOK, "webhook", "configured, signed: "+boolText(cfg.Notify.Webhook.Secret != "")+", "+route(config.ProxyTargetWebhook))
 	}
-	if configured == 0 {
+	if len(configured) == 0 {
 		result.add(statusWarn, "notifications", "no channel is configured")
 		return
 	}
-	result.add(statusOK, "notifications", fmt.Sprintf("%d channels configured; send a message with raedar notify-test", configured))
+	// The digest channels have a default that names channels nobody has to
+	// configure, so only the two incident lists are the operator's own words.
+	for _, routed := range []struct {
+		variable string
+		channels []string
+	}{
+		{"RAEDAR_NOTIFY_WARNING", cfg.Notify.WarningChannels},
+		{"RAEDAR_NOTIFY_CRITICAL", cfg.Notify.CriticalChannels},
+	} {
+		for _, channel := range routed.channels {
+			if !configured[channel] {
+				result.add(statusWarn, "notifications", fmt.Sprintf("%s names %s, which is not configured", routed.variable, channel))
+			}
+		}
+	}
+	if critical := cfg.Notify.CriticalChannels; critical != nil && !slices.ContainsFunc(critical, func(channel string) bool { return configured[channel] }) {
+		result.add(statusWarn, "notifications", "critical incidents reach no channel")
+		return
+	}
+	result.add(statusOK, "notifications", fmt.Sprintf("%d configured; send a message with raedar notify-test", len(configured)))
 }
 
 // boolText formats a bool as yes or no.
