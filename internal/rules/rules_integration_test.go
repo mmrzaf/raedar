@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/mmrzaf/raedar/internal/aggregate"
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/store"
@@ -999,5 +1000,183 @@ func TestVanishedIncidentComesBackWithItsSubject(t *testing.T) {
 	env.evaluate(t, 10*time.Minute)
 	if env.openIncident(t, RuleContainerUnhealthy, "shop / api #1") == nil {
 		t.Error("incident was closed although its container came back unhealthy")
+	}
+}
+
+// countingDeltas is an aggregator whose flush lands between the two reads of
+// the first attempt.
+type countingDeltas struct {
+	env     *testEnv
+	t       *testing.T
+	minute  time.Time
+	flushes uint64
+	reads   int
+}
+
+func (d *countingDeltas) Deltas(time.Time) ([]aggregate.Delta, uint64) {
+	d.reads++
+	if d.flushes > 0 {
+		return nil, d.flushes
+	}
+	return []aggregate.Delta{{RouteID: d.env.routeID, TS: d.minute, Requests: 10, NoBackend: 10}}, 0
+}
+
+func (d *countingDeltas) Flushes() uint64 {
+	if d.flushes == 0 {
+		d.env.seedRouteWindow(d.t, 0, 10, 0, 10, nil)
+		d.flushes = 1
+	}
+	return d.flushes
+}
+
+func TestWindowCountsAFlushOnce(t *testing.T) {
+	env := newTestEnv(t)
+	deltas := &countingDeltas{env: env, t: t, minute: env.start.Truncate(time.Minute).Add(-time.Minute)}
+	env.engine.deltas = deltas
+	windows, err := env.engine.window(t.Context(), env.start, routeDownWindow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if window := windows[env.routeID]; window == nil || window.Requests != 10 || window.NoBackend != 10 {
+		t.Errorf("window = %+v, want the flushed minute counted once", window)
+	}
+	if deltas.reads != 2 {
+		t.Errorf("reads = %d, want the read repeated after the flush", deltas.reads)
+	}
+}
+
+func TestStoppedStaysOpenWhileTheContainerIsDown(t *testing.T) {
+	env := newTestEnv(t)
+	env.container.State = "exited"
+	env.seedCrash(t, env.start.Add(-time.Minute), 2, false)
+	env.evaluate(t, 0)
+	env.evaluate(t, time.Minute)
+	env.evaluate(t, 3*time.Hour)
+	if env.openIncident(t, RuleContainerStopped, "shop / api #1") == nil {
+		t.Fatal("stopped incident resolved although the container is still down")
+	}
+	// Removing the container ends it.
+	env.slot.Container = nil
+	env.evaluate(t, 3*time.Hour+time.Minute)
+	if env.openIncident(t, RuleContainerStopped, "shop / api #1") != nil {
+		t.Error("stopped incident did not resolve when the container was removed")
+	}
+}
+
+func TestStoppedOnPurposeAfterACrashIsNotAnIncident(t *testing.T) {
+	env := newTestEnv(t)
+	env.seedCrash(t, env.start.Add(-10*time.Minute), 2, false)
+	env.container.StartedAt = env.start.Add(-9 * time.Minute)
+	env.container.State = "exited"
+	env.evaluate(t, 0)
+	env.evaluate(t, 2*time.Minute)
+	if env.openIncident(t, RuleContainerStopped, "shop / api #1") != nil {
+		t.Error("stopped incident opened for a container that ran again after its crash")
+	}
+}
+
+func TestUnhealthyNeedsARunningContainer(t *testing.T) {
+	env := newTestEnv(t)
+	env.container.Health, env.container.State = "unhealthy", "exited"
+	env.evaluate(t, 0)
+	env.evaluate(t, 3*time.Minute)
+	if env.openIncident(t, RuleContainerUnhealthy, "shop / api #1") != nil {
+		t.Error("unhealthy incident opened for a stopped container")
+	}
+}
+
+func TestCrashesAreSeenInTheOrderTheyAreStored(t *testing.T) {
+	env := newTestEnv(t)
+	if err := env.engine.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	env.seedCrash(t, env.start.Add(-10*time.Second), 1, false)
+	env.evaluate(t, 0)
+	// This crash happened first and was stored later.
+	env.seedCrash(t, env.start.Add(-11*time.Second), 1, false)
+	env.evaluate(t, time.Minute)
+	env.evaluate(t, 2*time.Minute)
+	if got := env.countIncidents(t, RuleContainerCrashed); got != 2 {
+		t.Errorf("crash incidents = %d, want both crashes once", got)
+	}
+}
+
+func TestPeerSilenceStartsWithRaedar(t *testing.T) {
+	env := newTestEnv(t)
+	env.cfg.Heartbeat.Peers = []string{"host-2"}
+	env.cfg.Heartbeat.Timeout = 3 * time.Minute
+	if _, err := env.conn.Exec(t.Context(), `insert into peers (name, last_heartbeat) values ('host-2', $1)`, env.start.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	// Raedar was down for an hour and heard nothing.
+	env.evaluate(t, 0)
+	if env.openIncident(t, RulePeerSilent, "host-2") != nil {
+		t.Fatal("peer incident opened before Raedar listened for a timeout")
+	}
+	env.evaluate(t, 3*time.Minute)
+	if env.openIncident(t, RulePeerSilent, "host-2") == nil {
+		t.Fatal("peer incident did not open after the timeout")
+	}
+	// A restart does not end the silence.
+	env.engine = New(env.store, &fakeModel{model: env.model}, nil, env.cfg, discardLogger(), env.clock, env.notifier)
+	env.evaluate(t, 4*time.Minute)
+	if env.openIncident(t, RulePeerSilent, "host-2") == nil {
+		t.Error("peer incident resolved because Raedar restarted")
+	}
+}
+
+func TestSourceFailsWhateverItsMessage(t *testing.T) {
+	env := newTestEnv(t)
+	for minute, message := range []string{"port 1001", "port 1002", "port 1003"} {
+		if err := env.store.RecordSourceStatus(t.Context(), "docker", store.StatusUnavailable, message, env.start.Add(time.Duration(minute*3)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.evaluate(t, 6*time.Minute)
+	if env.openIncident(t, RuleSourceFailed, "docker") == nil {
+		t.Error("source incident did not open although the source failed for six minutes")
+	}
+	if err := env.store.ForgetSource(t.Context(), "docker"); err != nil {
+		t.Fatal(err)
+	}
+	env.evaluate(t, 7*time.Minute)
+	env.evaluate(t, 13*time.Minute)
+	if env.openIncident(t, RuleSourceFailed, "docker") != nil {
+		t.Error("source incident did not resolve after the source was switched off")
+	}
+}
+
+// A deploy or a restart of Raedar leaves a route without a running container
+// for a moment. Its certificate is not checked then, but the incident stays.
+func TestCertificateIncidentOutlivesItsContainer(t *testing.T) {
+	env := newTestEnv(t)
+	if err := env.store.UpsertCert(t.Context(), store.Cert{
+		Domain: "shop.example.com", RouteID: &env.routeID, CheckedAt: env.start, Status: "default",
+		Issuer: "TRAEFIK DEFAULT CERT", Subject: "TRAEFIK DEFAULT CERT",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	env.route.Running = true
+	env.evaluate(t, 0)
+	opened := env.openIncident(t, RuleCertInvalid, "shop.example.com")
+	if opened == nil {
+		t.Fatal("cert.invalid did not open")
+	}
+	env.route.Running = false
+	env.evaluate(t, 5*time.Minute)
+	if incident := env.openIncident(t, RuleCertInvalid, "shop.example.com"); incident == nil || incident.ID != opened.ID {
+		t.Errorf("incident = %+v, want incident %d still open", incident, opened.ID)
+	}
+}
+
+func TestUnreachableChannelOpensAnIncident(t *testing.T) {
+	env := newTestEnv(t)
+	if err := env.store.RecordSourceStatus(t.Context(), "telegram", store.StatusUnavailable, "connection refused", env.start.Add(-6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	env.evaluate(t, 0)
+	incident := env.openIncident(t, RuleSourceFailed, "telegram")
+	if incident == nil || incident.Severity != store.SeverityWarning || incident.Summary != "cannot be reached" {
+		t.Fatalf("incident = %+v, want a warning that Telegram cannot be reached", incident)
 	}
 }
