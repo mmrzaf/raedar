@@ -48,7 +48,7 @@ While `route.down` is open for a route, `route.errors` and `route.slow` stay qui
 
 The catch-all file router (`fallback@*`) and the synthetic `(unrouted)` route are not an app's traffic. They are recorded and shown, but they never open an incident or page. Use `RAEDAR_ROUTE_IGNORE` with route name patterns to exclude other infrastructure routes. For a long-lived endpoint that is not detected automatically, add its path prefixes with the `raedar.latency.ignore` label.
 
-A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`, and the remaining cycles are recorded in the deliveries of the alerts column without messages.
+A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`. A later cycle pages only when it stays open for 30 minutes; the others are recorded in the deliveries of the alerts column without messages.
 
 ### Containers
 
