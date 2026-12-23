@@ -373,3 +373,27 @@ func TestRunLogDoesNotLeakTheBotToken(t *testing.T) {
 		t.Fatalf("log leaks the bot token: %s", logs.String())
 	}
 }
+
+func TestStatusListsWhatAckAndUnmuteTake(t *testing.T) {
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	open := map[store.IncidentKey]store.Incident{}
+	for i := int64(1); i <= 20; i++ {
+		incident := store.Incident{ID: i, Rule: "route.slow", Subject: "a<b", Severity: store.SeverityWarning, OpenedAt: now.Add(-time.Duration(i) * time.Minute)}
+		if i == 7 {
+			incident.Severity, incident.AckedAt = store.SeverityCritical, &now
+		}
+		open[store.IncidentKey{Rule: incident.Rule, Subject: fmt.Sprint(i)}] = incident
+	}
+	rule := "host.disk"
+	text := formatStatus("host-1", open, []store.Silence{{ID: 4, Rule: &rule, EndsAt: now.Add(90 * time.Minute)}}, now)
+	for _, want := range []string{
+		"host-1 · 20 open (1 critical, 19 warning) · 1 active silence\n",
+		"Incidents\n  7  critical  route.slow on a&lt;b  (7 min, acked)\n  20  warning",
+		"and 5 more",
+		"4  host.disk on any  (1 h 30 min left)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status = %q, want %q in it", text, want)
+		}
+	}
+}

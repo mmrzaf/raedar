@@ -222,7 +222,7 @@ Raedar runs. It long-polls `getUpdates`; no webhook or open port is needed.
 | Command | Effect |
 |---|---|
 | `help` | show the command list |
-| `status` | open incidents and active silences |
+| `status` | the open incidents and active silences, with the IDs `ack` and `unmute` take |
 | `ack <id>` | acknowledge an open incident; all its later messages stop. A recurrence after it resolves pages again |
 | `mute <rule> <subject> <duration>` | silence one (rule, subject) |
 | `mute <rule> <subject> until <RFC3339>` | silence until a timestamp |

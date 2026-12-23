@@ -36,7 +36,7 @@ func Parse(text string) (Command, error) {
 		return Command{}, ErrUnknownCmd
 	}
 	fields := strings.Fields(trimmed)
-	first := fields[0]
+	first := strings.ToLower(fields[0]) // phones capitalize the first word
 	if strings.HasPrefix(first, "/") {
 		first = strings.TrimPrefix(first, "/")
 		if at := strings.Index(first, "@"); at >= 0 {
