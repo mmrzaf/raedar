@@ -105,7 +105,7 @@ On start, Raedar:
 5. Starts the web server and every source. The first discovery pass runs at once in the background; the sources do not wait for it, and each keeps working when another is unavailable.
 6. Starts rule evaluation after the first complete minute. Incidents that were open before the restart stay open, and resolve normally if their condition is no longer true.
 
-On SIGTERM it stops the sources, flushes open buckets with their positions (waiting up to 10 seconds) and exits. A notification that is being retried at that moment is not sent after the restart.
+On SIGTERM it stops the sources, flushes open buckets with their positions (waiting up to 10 seconds) and exits. Pages wait in the database, so one that was not delivered yet is sent after the restart.
 
 ## Degraded operation
 

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -175,6 +176,9 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		Addr:              cfg.Listen,
 		Handler:           webServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Open log streams end with runCtx. Shutdown would wait for them, and
+		// the final flush would come after the container runtime's patience.
+		BaseContext: func(net.Listener) context.Context { return runCtx },
 	}
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
