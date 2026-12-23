@@ -812,3 +812,39 @@ func TestFailedSourceIsListedOnce(t *testing.T) {
 		t.Error("the source incident is not listed")
 	}
 }
+
+func TestLogsOfAnUnknownContainer(t *testing.T) {
+	server, _, _, _ := newIntegrationServer(t)
+	if response := get(t, server.Handler(), "/api/logs?container=gone&since=1792330000"); response.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", response.Code)
+	}
+}
+
+func TestMemoryShareNeedsEveryLimit(t *testing.T) {
+	server, st, _, model := newIntegrationServer(t)
+	now := time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC)
+	app := model.Apps["shop"]
+	memory := func() (int64, float64) {
+		t.Helper()
+		overview, err := server.loadOverview(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return overview.Apps[0].MemoryLimit, overview.Apps[0].MemoryUsage
+	}
+	if limit, usage := memory(); limit != 512<<20 || usage != 25 {
+		t.Errorf("memory limit = %d, usage = %v, want 512 MB at 25%%", limit, usage)
+	}
+	slotID, err := st.UpsertSlot(t.Context(), store.Slot{AppID: app.ID, Key: "worker #1", Service: "worker", Replica: 1}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Slots["worker #1"] = &discovery.Slot{ID: slotID, App: app, Key: "worker #1", Service: "worker", Replica: 1,
+		Container: &discovery.Container{ID: "c2", State: "running", App: app}}
+	if err := st.InsertSlotMinute(t.Context(), store.SlotMinute{SlotID: slotID, TS: now, MemBytes: 4 << 30, Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	if limit, usage := memory(); limit != 0 || usage != 0 {
+		t.Errorf("memory limit = %d, usage = %v, want none once a container has no limit", limit, usage)
+	}
+}
