@@ -360,13 +360,10 @@ func (s *Server) rangeFromQuery(request *http.Request) rangeView {
 		return rangeView{From: from, To: to, Preset: "custom"}
 	}
 	preset := query.Get("range")
-	length := 6 * time.Hour
+	var length time.Duration
 	switch preset {
 	case "1h":
 		length = time.Hour
-	case "6h", "":
-		length = 6 * time.Hour
-		preset = "6h"
 	case "24h":
 		length = 24 * time.Hour
 	case "7d":
@@ -375,6 +372,8 @@ func (s *Server) rangeFromQuery(request *http.Request) rangeView {
 		length = 14 * 24 * time.Hour
 	case "90d":
 		length = 90 * 24 * time.Hour
+	default:
+		preset, length = "6h", 6*time.Hour
 	}
 	return rangeView{From: now.Add(-length), To: now, Preset: preset}
 }
