@@ -48,7 +48,7 @@ While `route.down` is open for a route, `route.errors` and `route.slow` stay qui
 
 The catch-all file router (`fallback@*`) and the synthetic `(unrouted)` route are not an app's traffic. They are recorded and shown, but they never open an incident or page. Use `RAEDAR_ROUTE_IGNORE` with route name patterns to exclude other infrastructure routes. For a long-lived endpoint that is not detected automatically, add its path prefixes with the `raedar.latency.ignore` label.
 
-A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`, and the remaining cycles are recorded in the deliveries of the alerts column without messages.
+A warning that keeps resolving and reopening is subject to [flap suppression](notifications.md#flapping): it pages at most `RAEDAR_FLAP_MAX_PAGES` times per `RAEDAR_FLAP_WINDOW`. A later cycle pages only when it stays open for 30 minutes; the others are recorded in the deliveries of the alerts column without messages.
 
 ### Containers
 
@@ -56,7 +56,7 @@ A warning that keeps resolving and reopening is subject to [flap suppression](no
 |---|---|---|---|
 | `container.crashed` | A container exits on its own with a non-zero exit code. One-shot. The message includes the exit code and whether the kernel killed it for running out of memory. | — | warning |
 | `container.restarting` | A slot's container crashed and was restarted at least `RAEDAR_CRASH_LOOP_CRASHES` (3) times in `RAEDAR_CRASH_LOOP_WINDOW` (10 min). Resolves after 10 minutes without a crash. | — | critical |
-| `container.stopped` | A slot's container crashed and is still not running 1 minute later (no restart policy, or the policy gave up). Resolves when the slot runs again. | 1 min | warning |
+| `container.stopped` | A slot's container crashed and is still not running 1 minute later (no restart policy, or the policy gave up). Resolves when the slot runs again or its container is removed. | 1 min | warning |
 | `container.unhealthy` | Docker reports the container as `unhealthy`. | 2 min | warning |
 | `container.memory` | The container's memory working set is at least `RAEDAR_MEMORY_LIMIT_WARN` (90 %) of its memory limit. Only containers with a limit. | 10 min | warning |
 
@@ -66,7 +66,7 @@ While `container.restarting` is open for a slot, `container.crashed` stays quiet
 
 | Rule | Fires when | For | Severity |
 |---|---|---|---|
-| `host.disk` | A filesystem in `RAEDAR_DISKS` is at least `RAEDAR_DISK_WARN` (85 %) full; critical from `RAEDAR_DISK_CRIT` (95 %). Resolves when usage drops 2 points below the warning threshold. | 2 samples | warning / critical |
+| `host.disk` | A filesystem in `RAEDAR_DISKS` is at least `RAEDAR_DISK_WARN` (85 %) full; critical from `RAEDAR_DISK_CRIT` (95 %). Steps down to a warning, and resolves, only when usage is 2 points below the threshold. | 2 samples | warning / critical |
 | `host.disk_forecast` | The filesystem is at least 50 % full, has grown over the last 24 hours, and a straight-line projection of that growth reaches 100 % within `RAEDAR_DISK_FULL_WITHIN` (3 days). Needs at least 12 hours of data. Resolves when the projection moves beyond 1.5 × that period or growth stops. Quiet while `host.disk` is critical for the same filesystem. | — | warning |
 | `host.inodes` | Inode usage of a filesystem crosses the same thresholds as `host.disk`. | 2 samples | warning / critical |
 | `host.memory` | Available memory is below `RAEDAR_HOST_MEMORY_MIN_AVAILABLE` (5 %) of total. | 5 min | warning |
@@ -79,14 +79,14 @@ While `container.restarting` is open for a slot, `container.crashed` stays quiet
 | `cert.expiry` | The certificate served for a domain expires within `RAEDAR_CERT_WARN` (14 days); critical within `RAEDAR_CERT_CRIT` (3 days) or when expired. | warning / critical |
 | `cert.invalid` | Traefik serves its default certificate for the domain, or a certificate that does not cover it. | warning |
 
-Certificate incidents resolve when the next check is fine. Checks run every 6 hours, so a fixed certificate can take up to that long to resolve; the TLS page shows the time of the last check. When the route that served a domain disappears, its certificate readings stop and the incident resolves after `RAEDAR_RESOLVE_AFTER`; it no longer lingers until the certificate row is pruned.
+Certificate incidents resolve when the next check is fine. Checks run every 6 hours, so a fixed certificate can take up to that long to resolve; the certificates in the host's panel show the time of the last check. When the route that served a domain disappears, its certificate readings stop and the incident resolves after `RAEDAR_RESOLVE_AFTER`; it no longer lingers until the certificate row is pruned.
 
 ### Raedar itself
 
 | Rule | Fires when | Severity |
 |---|---|---|
 | `peer.silent` | A peer listed in `RAEDAR_HEARTBEAT_PEERS` has sent no heartbeat for `RAEDAR_HEARTBEAT_TIMEOUT` (3 minutes). Resolves on the next heartbeat. | critical |
-| `raedar.source` | A source that was working has failed for 5 minutes (unreadable access log, unreachable Docker API, D-Bus errors). | warning |
+| `raedar.source` | A source has failed for 5 minutes (unreadable access log, unreachable Docker API, D-Bus errors), or a notification channel cannot be reached for that long (see [notifications.md](notifications.md#an-unreachable-channel)). | warning |
 | `raedar.database` | Raedar cannot write to PostgreSQL for 2 minutes. Sent from memory, without being stored first. | critical |
 
 ## Severity
@@ -159,4 +159,4 @@ The digest is sent even when nothing happened. A daily "All quiet" message is al
 
 **Outgoing.** When `RAEDAR_HEARTBEAT_URL` is set, Raedar sends a `GET` request to it every `RAEDAR_HEARTBEAT_INTERVAL` (60 seconds) while it is healthy: the database holds a host sample written within the last 3 minutes (the host collector writes one every minute, whatever the traffic) and the Docker source is working. `RAEDAR_HEARTBEAT_HEADER` adds one header, typically `Authorization: Bearer …`. Pointing it at an external check service (healthchecks.io, an Uptime Kuma push monitor) or at another Raedar instance means that a server that dies completely, together with its Raedar, still gets reported.
 
-**Incoming.** When `RAEDAR_HEARTBEAT_PEERS` lists peer names, Raedar accepts heartbeats at `GET` or `POST /heartbeat/<name>` with `Authorization: Bearer <RAEDAR_HEARTBEAT_RECEIVE_TOKEN>`. Names not in the list are rejected. A listed peer that stays silent for `RAEDAR_HEARTBEAT_TIMEOUT`, counted from its last heartbeat or from Raedar's start, opens `peer.silent`. Two hosts can watch each other this way, each sending its heartbeat to the other.
+**Incoming.** When `RAEDAR_HEARTBEAT_PEERS` lists peer names, Raedar accepts heartbeats at `GET` or `POST /heartbeat/<name>` with `Authorization: Bearer <RAEDAR_HEARTBEAT_RECEIVE_TOKEN>`. Names not in the list are rejected. A listed peer that stays silent for `RAEDAR_HEARTBEAT_TIMEOUT`, counted from its last heartbeat or from Raedar's start, whichever is later, opens `peer.silent`. Two hosts can watch each other this way, each sending its heartbeat to the other.

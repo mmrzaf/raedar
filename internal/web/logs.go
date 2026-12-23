@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/docker"
 )
 
@@ -83,27 +84,39 @@ func (s *Server) logsAPI(w http.ResponseWriter, request *http.Request) {
 	s.streamLogs(w, request, container, since, until, follow)
 }
 
+// findContainer returns the container with this ID or name, or nil.
+func findContainer(model *discovery.Model, name string) *discovery.Container {
+	if container := model.Containers[name]; container != nil {
+		return container
+	}
+	for _, container := range model.Containers {
+		if container.Name == name {
+			return container
+		}
+	}
+	return nil
+}
+
 // streamLogs sends one container's logs: the lines from since to until as
 // plain text, or, when follow is set, every line from since on as server-sent
 // events until the client goes away.
 func (s *Server) streamLogs(w http.ResponseWriter, request *http.Request, container string, since, until time.Time, follow bool) {
+	known := findContainer(s.model.Model(), container)
+	if known == nil {
+		http.Error(w, "the container no longer exists", http.StatusNotFound)
+		return
+	}
 	client, err := s.connector.Client(request.Context())
 	if err != nil {
 		s.logger.Warn("container logs unavailable", "error", err)
 		http.Error(w, "the Docker API is not reachable", http.StatusServiceUnavailable)
 		return
 	}
-	tty := false
-	if model := s.model.Model(); model != nil {
-		for _, running := range model.Containers {
-			if running.ID == container || running.Name == container {
-				tty = running.TTY
-				container = running.ID
-				break
-			}
-		}
+	logs, err := client.Logs(request.Context(), known.ID, dockerLogOptions(since, follow, known.TTY))
+	if docker.IsNotFound(err) {
+		http.Error(w, "the container no longer exists", http.StatusNotFound)
+		return
 	}
-	logs, err := client.Logs(request.Context(), container, dockerLogOptions(since, follow, tty))
 	if err != nil {
 		s.logger.Warn("container logs unavailable", "error", err)
 		http.Error(w, "cannot read the container logs", http.StatusBadGateway)

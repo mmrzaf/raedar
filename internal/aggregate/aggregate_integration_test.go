@@ -4,7 +4,9 @@ package aggregate
 
 import (
 	"context"
+	"math/rand/v2"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -370,5 +372,44 @@ func mustAdd(t *testing.T, aggregator *Aggregator, measurement Measurement) {
 	t.Helper()
 	if err := aggregator.Add(context.Background(), measurement); err != nil {
 		t.Fatalf("Add() error = %v", err)
+	}
+}
+
+func TestFlushAcceptsAnyRequestLine(t *testing.T) {
+	st, _, _ := testSchema(t)
+	routeID := insertRoute(t, st, "shop@docker")
+	aggregator := New(st, "accesslog", discardLogger(), newTestClock(testBase), 7*24*time.Hour)
+	// The text does not compress, because PostgreSQL would shrink it below
+	// its limit for index rows.
+	long := make([]byte, 6000)
+	for i := range long {
+		long[i] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"[rand.IntN(52)]
+	}
+	for _, path := range []string{"/" + string(long), "/a\x00b", "/a\xffb", "/" + strings.Repeat("é", 3000)} {
+		mustAdd(t, aggregator, Measurement{RouteID: routeID, Time: testBase, Method: string(long), Path: path, Status: 200})
+	}
+	if err := aggregator.Flush(t.Context()); err != nil {
+		t.Fatalf("Flush() error = %v, want every request stored", err)
+	}
+}
+
+func TestLinesPastTheRetentionAreAGap(t *testing.T) {
+	st, _, _ := testSchema(t)
+	routeID := insertRoute(t, st, "shop@docker")
+	aggregator := New(st, "accesslog", discardLogger(), newTestClock(testBase), 24*time.Hour)
+	for range 3 {
+		mustAdd(t, aggregator, Measurement{RouteID: routeID, Time: testBase.Add(-25 * time.Hour), Method: "GET", Path: "/", Status: 200})
+	}
+	for range 2 {
+		if err := aggregator.Flush(t.Context()); err != nil {
+			t.Fatalf("Flush() error = %v", err)
+		}
+	}
+	events, err := st.Events(t.Context(), store.EventGap, testBase.Add(-time.Minute), testBase.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("Events() error = %v", err)
+	}
+	if len(events) != 1 || events[0].Title != "3 access log lines skipped: older than the minute retention" {
+		t.Errorf("events = %+v, want one gap event for the three lines", events)
 	}
 }

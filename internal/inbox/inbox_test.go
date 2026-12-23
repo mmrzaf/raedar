@@ -3,6 +3,8 @@ package inbox
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/clock"
@@ -352,6 +355,46 @@ func TestNewSourceFollowsTheOutboundProxy(t *testing.T) {
 
 // TestRunLogDoesNotLeakTheBotToken verifies that a failing poll is logged
 // without the request URL, which contains the bot token.
+func TestRunLogsAnOutageOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		calls := 0
+		s := &Source{
+			APIURL: "http://telegram.invalid",
+			Token:  "123:x",
+			HTTP: &http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+				if calls++; calls <= 20 {
+					return nil, errors.New("connection refused")
+				}
+				time.Sleep(30 * time.Second) // a long poll without messages
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`))}, nil
+			})},
+			Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+			Clock:  clock.System(),
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Minute)
+		defer cancel()
+		start := time.Now()
+		if err := s.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if failures := strings.Count(logs.String(), "connection refused"); failures != 1 {
+			t.Errorf("an outage of 20 polls was logged %d times, want once", failures)
+		}
+		if !strings.Contains(logs.String(), "telegram answers again") {
+			t.Errorf("the end of the outage was not logged: %s", logs.String())
+		}
+		if time.Since(start) < 30*time.Minute || calls > 60 {
+			t.Errorf("%d polls in %v, want them spaced out", calls, time.Since(start))
+		}
+	})
+}
+
+// roundTripper answers requests without a network.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
 func TestRunLogDoesNotLeakTheBotToken(t *testing.T) {
 	var logs bytes.Buffer
 	s := &Source{
@@ -371,5 +414,29 @@ func TestRunLogDoesNotLeakTheBotToken(t *testing.T) {
 	}
 	if strings.Contains(logs.String(), "secret-token") {
 		t.Fatalf("log leaks the bot token: %s", logs.String())
+	}
+}
+
+func TestStatusListsWhatAckAndUnmuteTake(t *testing.T) {
+	now := time.Date(2026, 10, 20, 12, 0, 0, 0, time.UTC)
+	open := map[store.IncidentKey]store.Incident{}
+	for i := int64(1); i <= 20; i++ {
+		incident := store.Incident{ID: i, Rule: "route.slow", Subject: "a<b", Severity: store.SeverityWarning, OpenedAt: now.Add(-time.Duration(i) * time.Minute)}
+		if i == 7 {
+			incident.Severity, incident.AckedAt = store.SeverityCritical, &now
+		}
+		open[store.IncidentKey{Rule: incident.Rule, Subject: fmt.Sprint(i)}] = incident
+	}
+	rule := "host.disk"
+	text := formatStatus("host-1", open, []store.Silence{{ID: 4, Rule: &rule, EndsAt: now.Add(90 * time.Minute)}}, now)
+	for _, want := range []string{
+		"host-1 · 20 open (1 critical, 19 warning) · 1 active silence\n",
+		"Incidents\n  7  critical  route.slow on a&lt;b  (7 min, acked)\n  20  warning",
+		"and 5 more",
+		"4  host.disk on any  (1 h 30 min left)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("status = %q, want %q in it", text, want)
+		}
 	}
 }

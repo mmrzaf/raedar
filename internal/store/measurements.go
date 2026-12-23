@@ -47,6 +47,9 @@ type PathWindow struct {
 	Latency []int32
 }
 
+// PathWindowLength is the length of the windows path patterns are counted in.
+const PathWindowLength = 10 * time.Minute
+
 // Flush is the content of one aggregator flush: measurements and the source
 // position.
 type Flush struct {
@@ -89,17 +92,16 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 			pending[minute.TS.Truncate(pendingStep)] = true
 		}
 	}
+	batch := &pgx.Batch{}
 	for ts := range pending {
-		if _, err := tx.Exec(ctx, `insert into rollup_pending (ts) values ($1) on conflict do nothing`, ts); err != nil {
-			return fmt.Errorf("queue late hour: %w", err)
-		}
+		batch.Queue(`insert into rollup_pending (ts) values ($1) on conflict do nothing`, ts)
 	}
 	for _, minute := range flush.Minutes {
 		latency := minute.Latency
 		if latency == nil {
 			latency = make([]int32, Buckets)
 		}
-		if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 			insert into route_minute (route_id, ts, requests, s1xx, s2xx, s3xx, s4xx, s5xx, no_backend, bytes, latency)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 			on conflict (route_id, ts) do update set
@@ -113,16 +115,14 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 				bytes = route_minute.bytes + excluded.bytes,
 				latency = raedar_hist_add(route_minute.latency, excluded.latency)`,
 			minute.RouteID, minute.TS, minute.Requests, minute.S1xx, minute.S2xx, minute.S3xx,
-			minute.S4xx, minute.S5xx, minute.NoBackend, minute.Bytes, latency); err != nil {
-			return fmt.Errorf("write minute bucket: %w", err)
-		}
+			minute.S4xx, minute.S5xx, minute.NoBackend, minute.Bytes, latency)
 	}
 	for _, window := range flush.Windows {
 		latency := window.Latency
 		if latency == nil {
 			latency = make([]int32, Buckets)
 		}
-		if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 			insert into path_window (route_id, ts, method, pattern, requests, s4xx, s5xx, latency)
 			values ($1, $2, $3, $4, $5, $6, $7, $8)
 			on conflict (route_id, ts, method, pattern) do update set
@@ -131,19 +131,18 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 				s5xx = path_window.s5xx + excluded.s5xx,
 				latency = raedar_hist_add(path_window.latency, excluded.latency)`,
 			window.RouteID, window.TS, window.Method, window.Pattern, window.Requests,
-			window.S4xx, window.S5xx, latency); err != nil {
-			return fmt.Errorf("write window bucket: %w", err)
-		}
+			window.S4xx, window.S5xx, latency)
 	}
 	if len(flush.Position) > 0 {
-		if _, err := tx.Exec(ctx, `
+		batch.Queue(`
 			insert into source_state (source, position, status, updated_at)
 			values ($1, $2, 'ok', $3)
 			on conflict (source) do update
-			set position = excluded.position, updated_at = excluded.updated_at`,
-			flush.Source, flush.Position, flush.At); err != nil {
-			return fmt.Errorf("write source position: %w", err)
-		}
+			set position = excluded.position`,
+			flush.Source, flush.Position, flush.At)
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("write buckets: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit flush: %w", err)

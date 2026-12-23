@@ -36,25 +36,9 @@ func (d *Discoverer) LookupRoute(ctx context.Context, routerName string) (RouteL
 		d.mu.Unlock()
 		return lookupOf(route), nil
 	}
-	containers := make([]*Container, 0, len(d.model.Containers))
-	for _, container := range d.model.Containers {
-		containers = append(containers, container)
-	}
-	traefik := d.model.Traefik
+	app := d.model.accessRouteApp(name)
 	now := d.clock.Now()
 	d.mu.Unlock()
-
-	var app *App
-	// The catch-all and the synthetic unrouted route are not an app's
-	// traffic. Keeping them out of the Traefik app also keeps their 4xx/5xx
-	// out of that app's numbers and alerts.
-	if !IsCatchAllRoute(name) {
-		if matched, ok := defaultRouterApp(containers, name); ok {
-			app = matched
-		} else if traefik != nil {
-			app = traefik.Container.App
-		}
-	}
 	route := &Route{Name: name, App: app, Kind: "http", Origin: "accesslog"}
 	id, err := d.store.UpsertRoute(ctx, store.Route{
 		Name:   name,
@@ -126,13 +110,14 @@ type TLSDomain struct {
 
 // TLSDomains returns the domains of the TLS routes, with a route that serves
 // each, sorted by domain name. Passthrough routes are not checked, because
-// the certificate belongs to the backend.
+// the certificate belongs to the backend, and neither are the routes of
+// stopped containers, for which Traefik serves its default certificate.
 func (d *Discoverer) TLSDomains() []TLSDomain {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	byName := make(map[string]int64)
 	for _, route := range d.model.Routes {
-		if !route.TLS || route.Passthrough || route.ID == 0 {
+		if !route.TLS || route.Passthrough || !route.Running || route.ID == 0 {
 			continue
 		}
 		for _, domain := range route.Domains {

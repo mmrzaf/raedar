@@ -34,7 +34,7 @@ The rows, the top line and the alerts column refresh every 30 seconds without to
 
 Clicking the host strip or an app row opens its panel under it; clicking the row again, or Close, folds it. One panel is open at a time. A panel has views, chosen by the tabs at its top, and a time range: presets (1 h, 6 h, 24 h, 7 d, 14 d, 90 d), or drag across any chart to zoom.
 
-Which panel is open, in which view and over which range is the page's URL, such as `/?app=shop&range=24h` or `/?host=1&view=patterns`. A link, a reload and the back button land on the same state. An incident link, `/?incident=812`, opens the incident's app (or the host, for an incident without one) over the hour around it, with the incident at the head of the panel: rule, subject, when it opened, how long it lasted or has been open, whether it was acknowledged, and, folded, its details, the page state per channel and its deliveries. The links in Telegram, ntfy and webhook messages have this form.
+Which panel is open, in which view and over which range is the page's URL, such as `/?app=shop&range=24h` or `/?host=1&view=patterns`. A link, a reload and the back button land on the same state. An incident link, `/?incident=812`, opens the incident's app (or the host, for an incident without one) over the hour around it, with the incident at the head of the panel: rule, subject, when it opened, how long it lasted or has been open, whether it was acknowledged, and, folded, its details, the page state per channel and its deliveries. The links in Telegram and webhook messages have this form.
 
 ### App: Now
 
@@ -75,7 +75,7 @@ For seeing when things tend to happen. In an app's panel the subject is the app,
 
 ### Host: Now
 
-Charts of CPU, load average, memory available, swap used and each filesystem's used space; the events of no app in the range (systemd units, certificates, data sources); Docker disk usage (images, reclaimable, build cache, volumes, container layers); every checked certificate with its status, issuer, expiry and last check; and the systemd units with their state, result and since when.
+Charts of CPU, load average, memory available, swap used and each filesystem's used space; the events of no app in the range (systemd units, certificates, data sources); Docker disk usage (images, reclaimable, build cache, volumes, container layers); every checked certificate with its status, issuer, expiry and last check; and the systemd units that failed at some time, with their state, result and since when.
 
 ### Events
 
@@ -97,12 +97,12 @@ The screen loads chart data from a small JSON API. It is meant for the UI; it is
 |---|---|
 | `GET /api/overview` | The status, host, apps, open incidents and recent events the screen shows. |
 | `GET /api/series?series=…&series=…&from=…&to=…&points=…` | Time series, one per `series` parameter (at most 20), as `[timestamp, value]` pairs with `null` for a bin without data; a rate or a percentile adds the number of requests it rests on, `[timestamp, value, requests]`. A series reference is `kind/subject/metric` with every part percent-escaped: `app/shop/p95`, `route/shop%40docker/requests`, `slot/12/cpu` (the subject of a slot is its ID), `host//load1`, `disk/%2F/used`. The kind `apps` combines several apps (comma-separated subject, at most 12): `apps/shop,blog/error_rate` sums requests, errors and bytes, merges latency histograms for percentiles, and adds `cpu`, `memory`, `net_rx`, `net_tx` over all their containers plus `containers` (running count, minute data only). Each answer carries its `unit`, `metric` and a `label`. A malformed reference or a metric the kind does not have is a `400`, an unknown app, route, slot or disk a `404`. |
-| `GET /api/baseline?route=…&from=…&to=…` | Baseline values for the range. |
+| `GET /api/baseline?route=…&from=…&to=…` | Baseline values for each hour of the range, which may be as long as hourly retention. |
 | `GET /api/paths?app=…&route=…&from=…&to=…` | Path statistics: method, pattern, requests, 4xx and 5xx counts, p50 and p95, summed over the app's routes for each method and pattern, most 5xx first and then busiest. |
 | `GET /api/events?app=…&kind=…&from=…&to=…` | Events and incidents. |
 | `GET /panel?…` and `GET /live` | HTML fragments of the screen: a panel for the same query as `/`, and the parts that refresh. |
 | `GET /api/patterns?series=…&weeks=…` | Heatmap, day profile and trend, with the series unit. Hours and days without data are `null`. |
-| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). |
+| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). `404` for a container that no longer exists. |
 | `GET /healthz` | `200` when the process is running and the database is reachable. Used by the container healthcheck. |
 
 Apart from the heartbeat receiver and the two silence forms (`POST /silences` and `POST /silences/{id}/delete`, which refuse requests from other origins), every endpoint is `GET`. Raedar has no endpoint that changes anything on the host.

@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/aggregate"
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/store"
@@ -57,11 +58,13 @@ type slotInfo struct {
 	health   string
 	state    string
 	running  bool
+	// startedAt is when the container last started, zero when unknown.
+	startedAt time.Time
 }
 
 // pathTop is the path that leads a rule's context.
 type pathTop struct {
-	pattern  string
+	path     string // method and pattern
 	requests int64
 	s5xx     int64
 	p95      float64
@@ -104,12 +107,14 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 		s.windows[length] = windows
 	}
 	end := now.Truncate(time.Minute)
-	errors, err := e.store.PathWindows(ctx, end.Add(-routeErrorsWindow), end)
+	// Paths are stored in 10-minute windows, so the one the rule's window
+	// starts in is part of it.
+	errors, err := e.store.PathWindows(ctx, end.Add(-routeErrorsWindow).Truncate(store.PathWindowLength), end)
 	if err != nil {
 		return nil, err
 	}
 	s.pathErrors = topByErrors(errors)
-	slow, err := e.store.PathWindows(ctx, end.Add(-routeSlowWindow), end)
+	slow, err := e.store.PathWindows(ctx, end.Add(-routeSlowWindow).Truncate(store.PathWindowLength), end)
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +122,7 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 	if s.slotSamples, err = e.store.SlotSamples(ctx, now.Add(-slotSampleWindow)); err != nil {
 		return nil, err
 	}
-	crashes, err := e.store.Events(ctx, store.EventCrashed, now.Add(-crashLookback), now.Add(time.Second))
+	crashes, err := e.store.Events(ctx, store.EventCrashed, now.Add(-max(crashLookback, e.cfg.Rules.CrashLoopWindow)), now.Add(time.Second))
 	if err != nil {
 		return nil, err
 	}
@@ -155,9 +160,6 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 
 // fillModel indexes the model the way the rules read it.
 func (s *snapshot) fillModel() {
-	if s.model == nil {
-		return
-	}
 	for _, route := range s.model.Routes {
 		if route.ID == 0 || route.Ignored {
 			continue
@@ -185,6 +187,7 @@ func (s *snapshot) fillModel() {
 				info.health = slot.Container.Health
 				info.state = slot.Container.State
 				info.running = slot.Container.State == "running"
+				info.startedAt = slot.Container.StartedAt
 			}
 			s.slots[slot.ID] = info
 		}
@@ -196,19 +199,15 @@ func (s *snapshot) fillModel() {
 func (e *Engine) window(ctx context.Context, now time.Time, length time.Duration) (map[int64]*store.RouteWindow, error) {
 	end := now.Truncate(time.Minute)
 	start := end.Add(-length)
-	rows, err := e.store.RouteWindows(ctx, start, end)
+	rows, deltas, err := e.routeWindows(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
 	merged := make(map[int64]*store.RouteWindow, len(rows))
 	for _, row := range rows {
-		row := row
 		merged[row.RouteID] = &row
 	}
-	if e.deltas == nil {
-		return merged, nil
-	}
-	for _, delta := range e.deltas.Deltas(start) {
+	for _, delta := range deltas {
 		if delta.TS.Before(start) || !delta.TS.Before(end) {
 			continue
 		}
@@ -230,13 +229,34 @@ func (e *Engine) window(ctx context.Context, now time.Time, length time.Duration
 	return merged, nil
 }
 
+// routeWindows returns the stored rows of a window and the unwritten buckets
+// that belong on top of them. The aggregator writes at the same second as the
+// rules run. A flush between the two reads would count its minutes twice or
+// not at all, so the reads are repeated until no flush came between them.
+func (e *Engine) routeWindows(ctx context.Context, start, end time.Time) ([]store.RouteWindow, []aggregate.Delta, error) {
+	if e.deltas == nil {
+		rows, err := e.store.RouteWindows(ctx, start, end)
+		return rows, nil, err
+	}
+	for {
+		deltas, flushes := e.deltas.Deltas(start)
+		rows, err := e.store.RouteWindows(ctx, start, end)
+		if err != nil {
+			return nil, nil, err
+		}
+		if e.deltas.Flushes() == flushes {
+			return rows, deltas, nil
+		}
+	}
+}
+
 // topByErrors returns the path with the most 5xx responses per route.
 func topByErrors(windows []store.PathWindowSummary) map[int64]pathTop {
 	top := make(map[int64]pathTop)
 	for _, window := range windows {
 		current, ok := top[window.RouteID]
 		if !ok || window.S5xx > current.s5xx {
-			top[window.RouteID] = pathTop{pattern: window.Pattern, requests: window.Requests, s5xx: window.S5xx}
+			top[window.RouteID] = pathTop{path: window.Method + " " + window.Pattern, requests: window.Requests, s5xx: window.S5xx}
 		}
 	}
 	return top
@@ -253,7 +273,7 @@ func topByLatency(windows []store.PathWindowSummary, minRequests int64) map[int6
 		p95, _ := window.Latency.Percentile(95)
 		current, ok := top[window.RouteID]
 		if !ok || p95 > current.p95 {
-			top[window.RouteID] = pathTop{pattern: window.Pattern, requests: window.Requests, p95: p95}
+			top[window.RouteID] = pathTop{path: window.Method + " " + window.Pattern, requests: window.Requests, p95: p95}
 		}
 	}
 	return top
@@ -321,7 +341,7 @@ func (e *Engine) routeReadings(now time.Time, s *snapshot) []reading {
 		if info.app != nil && info.app.SlowMinP95 != nil {
 			slowMin = *info.app.SlowMinP95
 		}
-		readings = append(readings, e.routeSlowReading(info, s, slowMin, severity, down[routeID]))
+		readings = append(readings, e.routeSlowReading(info, s, slowMin, down[routeID]))
 	}
 	return readings
 }
@@ -366,21 +386,22 @@ func (e *Engine) routeErrorReading(info *routeInfo, s *snapshot, minRate config.
 		"domains":  info.route.Domains,
 	}
 	if top, ok := s.pathErrors[info.routeID]; ok && top.s5xx > 0 {
-		reading.details["path"] = top.pattern
+		reading.details["path"] = top.path
 		reading.details["path_errors"] = top.s5xx
 		reading.details["path_requests"] = top.requests
 	}
 	return reading
 }
 
-// routeSlowReading evaluates route.slow for one route.
-func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Duration, severity store.Severity, down bool) reading {
+// routeSlowReading evaluates route.slow for one route. It is a warning for
+// critical apps too: a slow app still answers.
+func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Duration, down bool) reading {
 	reading := reading{
 		rule:         RuleRouteSlow,
 		subject:      info.route.Name,
 		appID:        appIDOf(info.app),
 		routeID:      idOf(info.routeID),
-		severity:     severity,
+		severity:     store.SeverityWarning,
 		alerts:       alertsOf(info.app),
 		openAfter:    routeSlowOpenAfter,
 		resolveAfter: e.cfg.Rules.ResolveAfter,
@@ -420,7 +441,7 @@ func (e *Engine) routeSlowReading(info *routeInfo, s *snapshot, minP95 time.Dura
 		"long_request_ms": float64(e.cfg.Rules.LongRequest) / float64(time.Millisecond),
 	}
 	if top, ok := s.pathSlow[info.routeID]; ok {
-		reading.details["path"] = top.pattern
+		reading.details["path"] = top.path
 		reading.details["path_p95_ms"] = top.p95
 		reading.details["path_requests"] = top.requests
 	}
@@ -447,7 +468,7 @@ func (e *Engine) containerReadings(now time.Time, s *snapshot) []reading {
 			appID:        slot.appID,
 			slotID:       idOf(slot.slotID),
 			severity:     severity,
-			firing:       slot.health == "unhealthy",
+			firing:       slot.running && slot.health == "unhealthy",
 			alerts:       slot.alerts,
 			openAfter:    unhealthyOpenAfter,
 			resolveAfter: e.cfg.Rules.ResolveAfter,
@@ -456,7 +477,7 @@ func (e *Engine) containerReadings(now time.Time, s *snapshot) []reading {
 		})
 		readings = append(readings, e.memoryReading(slot, s))
 		readings = append(readings, e.restartingReading(now, slot, s))
-		readings = append(readings, e.stoppedReading(now, slot, s, severity))
+		readings = append(readings, e.stoppedReading(slot, s, severity))
 	}
 	return readings
 }
@@ -501,24 +522,29 @@ func (e *Engine) restartingReading(now time.Time, slot *slotInfo, s *snapshot) r
 		resolveAfter: crashLoopResolveAfter,
 		summary:      "container restarting",
 	}
-	var exitCodes []int
+	var crashes []crashData
 	for _, event := range s.crashes[slot.slotID] {
 		if event.TS.Before(now.Add(-e.cfg.Rules.CrashLoopWindow)) {
 			continue
 		}
-		exitCodes = append(exitCodes, crashExitCode(event))
+		crashes = append(crashes, decodeCrash(event))
 	}
-	reading.firing = len(exitCodes) >= e.cfg.Rules.CrashLoopCrashes
-	details := map[string]any{"crashes": len(exitCodes)}
-	if len(exitCodes) > 0 {
-		details["last_exit_code"] = exitCodes[len(exitCodes)-1]
+	reading.firing = len(crashes) >= e.cfg.Rules.CrashLoopCrashes
+	details := map[string]any{"crashes": len(crashes)}
+	if len(crashes) > 0 {
+		latest := crashes[len(crashes)-1]
+		details["last_exit_code"], details["oom"] = latest.ExitCode, latest.OOM
 	}
 	reading.details = details
 	return reading
 }
 
-// stoppedReading evaluates container.stopped for one slot.
-func (e *Engine) stoppedReading(now time.Time, slot *slotInfo, s *snapshot, severity store.Severity) reading {
+// stoppedReading evaluates container.stopped for one slot: its last run ended
+// in a crash and nothing started it again. A container that ran again after
+// the crash and was then stopped on purpose is not down because of the crash.
+// The crash is only read for crashLookback, so an open incident stays open for
+// as long as the container exists and does not run.
+func (e *Engine) stoppedReading(slot *slotInfo, s *snapshot, severity store.Severity) reading {
 	reading := reading{
 		rule:         RuleContainerStopped,
 		subject:      slot.subject,
@@ -533,29 +559,37 @@ func (e *Engine) stoppedReading(now time.Time, slot *slotInfo, s *snapshot, seve
 	var last *store.Event
 	for i := range s.crashes[slot.slotID] {
 		event := &s.crashes[slot.slotID][i]
-		if event.TS.Before(now.Add(-crashLookback)) {
+		// Docker reports some event times in whole seconds.
+		if event.TS.Before(slot.startedAt.Truncate(time.Second)) {
 			continue
 		}
 		last = event
 	}
-	reading.firing = last != nil && !slot.running
+	_, open := s.open[store.IncidentKey{Rule: RuleContainerStopped, Subject: slot.subject}]
+	reading.firing = !slot.running && (last != nil || open && slot.state != "")
 	reading.details = map[string]any{"running": slot.running, "state": slot.state}
 	if last != nil {
-		reading.details["exit_code"] = crashExitCode(*last)
+		crash := decodeCrash(*last)
+		reading.details["exit_code"], reading.details["oom"] = crash.ExitCode, crash.OOM
 		reading.details["crashed_at"] = last.TS
 	}
 	return reading
 }
 
-// crashExitCode returns the exit code of a crash event.
-func crashExitCode(event store.Event) int {
-	payload := struct {
-		ExitCode int `json:"exit_code"`
-	}{}
-	if err := json.Unmarshal(event.Data, &payload); err != nil {
-		return 0
+// crashData is what a crash event records about the exit.
+type crashData struct {
+	ExitCode int  `json:"exit_code"`
+	OOM      bool `json:"oom"`
+}
+
+// decodeCrash returns what a crash event recorded. A crash without readable
+// data is still a crash, so it counts with an exit code of 0.
+func decodeCrash(event store.Event) crashData {
+	var data crashData
+	if err := json.Unmarshal(event.Data, &data); err != nil {
+		return crashData{}
 	}
-	return payload.ExitCode
+	return data
 }
 
 // windowDetails describes a route window for an incident.

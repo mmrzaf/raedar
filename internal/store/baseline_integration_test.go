@@ -309,7 +309,7 @@ func TestRouteAndSlotSeries(t *testing.T) {
 	}
 	for i, cpu := range []int{100, 300} {
 		if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base.Add(time.Duration(i) * time.Minute),
-			CPUMillicores: cpu, MemBytes: int64(cpu) * 10, NetRxBytes: 10, NetTxBytes: 20, Running: true}); err != nil {
+			CPUMillicores: new(cpu), MemBytes: int64(cpu) * 10, NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true}); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestRouteAndSlotSeries(t *testing.T) {
 	if len(slots) != 1 {
 		t.Fatalf("slot bins = %d, want 1", len(slots))
 	}
-	if slots[0].CPUAvg != 200 || slots[0].CPUMax != 300 || slots[0].NetRx != 20 {
+	if *slots[0].CPUAvg != 200 || *slots[0].CPUMax != 300 || *slots[0].NetRx != 20 {
 		t.Errorf("slot bin = %+v, want the average, maximum and sums", slots[0])
 	}
 }
@@ -383,9 +383,9 @@ func TestResourceSeriesAddsSlotsBeforeAveraging(t *testing.T) {
 	// Minute 0: both run (100+300 mc). Minute 1: only the first has a sample.
 	// Minute 3 has no samples at all and must not produce a bin.
 	for _, sample := range []SlotMinute{
-		{SlotID: slots[0], TS: base, CPUMillicores: 100, MemBytes: 1000, NetRxBytes: 5, Running: true},
-		{SlotID: slots[1], TS: base, CPUMillicores: 300, MemBytes: 3000, NetRxBytes: 7, Running: true},
-		{SlotID: slots[0], TS: base.Add(time.Minute), CPUMillicores: 200, MemBytes: 1000, NetRxBytes: 1, Running: true},
+		{SlotID: slots[0], TS: base, CPUMillicores: new(100), MemBytes: 1000, NetRxBytes: new(int64(5)), Running: true},
+		{SlotID: slots[1], TS: base, CPUMillicores: new(300), MemBytes: 3000, NetRxBytes: new(int64(7)), Running: true},
+		{SlotID: slots[0], TS: base.Add(time.Minute), CPUMillicores: new(200), MemBytes: 1000, NetRxBytes: new(int64(1)), Running: true},
 	} {
 		if err := st.InsertSlotMinute(ctx, sample); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
@@ -401,7 +401,131 @@ func TestResourceSeriesAddsSlotsBeforeAveraging(t *testing.T) {
 	got := bins[0]
 	// CPU sums are 400 and 200, so the bin averages 300; a mean over slots
 	// would report 200.
-	if got.CPU != 300 || got.Memory != 2500 || got.NetRx != 13 || got.Running != 1.5 || !got.HasRunning {
+	if *got.CPU != 300 || got.Memory != 2500 || *got.NetRx != 13 || got.Running != 1.5 || !got.HasRunning {
 		t.Errorf("bin = %+v, want cpu 300, memory 2500, rx 13, running 1.5", got)
+	}
+}
+
+func TestUnknownReadingsStayUnknown(t *testing.T) {
+	st := newStore(t)
+	ctx := t.Context()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	appID, err := st.UpsertApp(ctx, "shop", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var slots []int64
+	for _, key := range []string{"api #1", "db #1"} {
+		id, err := st.UpsertSlot(ctx, Slot{AppID: appID, Key: key, Service: key, Replica: 1}, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		slots = append(slots, id)
+	}
+	// The API container was recreated in the first minute: its use is unknown
+	// there, while the database's is known in both.
+	for _, sample := range []SlotMinute{
+		{SlotID: slots[0], TS: base, MemBytes: 1000, Running: true},
+		{SlotID: slots[1], TS: base, CPUMillicores: new(50), MemBytes: 1000, NetRxBytes: new(int64(5)), NetTxBytes: new(int64(5)), Running: true},
+		{SlotID: slots[0], TS: base.Add(time.Minute), CPUMillicores: new(100), MemBytes: 1000, NetRxBytes: new(int64(3)), NetTxBytes: new(int64(3)), Running: true},
+		{SlotID: slots[1], TS: base.Add(time.Minute), CPUMillicores: new(50), MemBytes: 1000, NetRxBytes: new(int64(5)), NetTxBytes: new(int64(5)), Running: true},
+	} {
+		if err := st.InsertSlotMinute(ctx, sample); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Raedar restarting within the minute does not erase what is known of it.
+	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slots[0], TS: base.Add(time.Minute), MemBytes: 1000, Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	span := Range{From: base, To: base.Add(2 * time.Minute)}
+	one, err := st.SlotSeries(ctx, slots[:1], span, SourceMinutes, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(one) != 2 || one[0].CPUAvg != nil || one[0].NetRx != nil || one[0].MemAvg != 1000 || one[1].CPUAvg == nil || *one[1].CPUAvg != 100 {
+		t.Errorf("slot bins = %+v, want the first CPU unknown, its memory known and then 100", one)
+	}
+	both, err := st.ResourceSeries(ctx, slots, span, SourceMinutes, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(both) != 2 || both[0].CPU != nil || both[0].Memory != 2000 || both[1].CPU == nil || *both[1].CPU != 150 {
+		t.Errorf("combined bins = %+v, want no sum without the API container, then 150", both)
+	}
+	// An hour with only unknown readings rolls up as unknown.
+	late := base.Add(time.Hour)
+	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slots[0], TS: late, MemBytes: 1000, Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Rollup(ctx, base.Add(2*time.Hour), time.UTC, 14*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	hours, err := st.SlotSeries(ctx, slots[:1], Range{From: base, To: base.Add(2 * time.Hour)}, SourceHours, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hours) != 2 || hours[0].CPUAvg == nil || *hours[0].CPUAvg != 100 || hours[1].CPUAvg != nil {
+		t.Errorf("hours = %+v, want 100 and then unknown", hours)
+	}
+}
+
+func TestRetentionKeepsTheNewestContainerOfEverySlot(t *testing.T) {
+	st := newStore(t)
+	ctx := t.Context()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	appID, err := st.UpsertApp(ctx, "shop", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slotID, err := st.UpsertSlot(ctx, Slot{AppID: appID, Key: "api #1", Service: "api", Replica: 1}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := 24 * time.Hour
+	for id, removed := range map[string]time.Duration{"oldest": 500 * day, "older": 450 * day, "newest": 420 * day} {
+		at := now.Add(-removed)
+		if err := st.UpsertContainer(ctx, Container{DockerID: id, SlotID: slotID, Name: "shop-api-1", ImageRef: "a", ImageID: "a", CreatedAt: at.Add(-day)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.MarkContainersRemoved(ctx, []string{id}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Retention(ctx, Retention{Minute: 14 * day, Paths: 7 * day, Hour: 400 * day, Events: 400 * day}, now); err != nil {
+		t.Fatal(err)
+	}
+	left, err := st.containers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0].DockerID != "newest" {
+		t.Errorf("containers = %+v, want only the newest, which the next deploy is compared with", left)
+	}
+}
+
+func TestLastDigestAt(t *testing.T) {
+	st := newStore(t)
+	ctx := t.Context()
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if last, err := st.LastDigestAt(ctx); err != nil || last != nil {
+		t.Fatalf("LastDigestAt() = %v, %v, want none on a new install", last, err)
+	}
+	at := time.Date(2026, 10, 18, 9, 0, 0, 0, time.UTC)
+	for kind, created := range map[DeliveryKind]time.Time{DeliveryDigest: at, DeliveryTest: at.Add(time.Hour)} {
+		if _, err := st.AddDelivery(ctx, Delivery{Kind: kind, Channel: "telegram", CreatedAt: created, Status: "sent"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last, err := st.LastDigestAt(ctx); err != nil || last == nil || !last.Equal(at) {
+		t.Errorf("LastDigestAt() = %v, %v, want %v", last, err, at)
 	}
 }

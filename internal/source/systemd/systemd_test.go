@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -47,12 +48,15 @@ func (f *fakeReader) set(units ...Unit) {
 
 // fakeStore records units, events and the status.
 type fakeStore struct {
-	mu      sync.Mutex
-	units   map[string]store.Unit
-	events  []store.Event
-	known   []string
-	status  string
-	lastErr string
+	mu     sync.Mutex
+	units  map[string]store.Unit
+	events []store.Event
+	known  []store.Unit
+	// unitsErr fails the read of the recorded units.
+	unitsErr  error
+	forgotten []string
+	status    string
+	lastErr   string
 }
 
 func (f *fakeStore) UpsertUnit(ctx context.Context, unit store.Unit) error {
@@ -65,10 +69,17 @@ func (f *fakeStore) UpsertUnit(ctx context.Context, unit store.Unit) error {
 	return nil
 }
 
-func (f *fakeStore) UnitNames(context.Context) ([]string, error) {
+func (f *fakeStore) Units(context.Context) ([]store.Unit, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]string(nil), f.known...), nil
+	return slices.Clone(f.known), f.unitsErr
+}
+
+func (f *fakeStore) ForgetUnits(_ context.Context, names []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgotten = append(f.forgotten, names...)
+	return nil
 }
 
 func (f *fakeStore) AddEvent(ctx context.Context, event store.Event) (int64, error) {
@@ -145,9 +156,6 @@ func TestCollectRecordsFailedUnits(t *testing.T) {
 	}}
 	st := &fakeStore{}
 	source := New(reader, st, discardLogger(), &testClock{now: base}, []string{"apt-daily*.service"}, nil)
-	if err := source.loadKnown(context.Background()); err != nil {
-		t.Fatalf("loadKnown() error = %v", err)
-	}
 	if err := source.collect(context.Background()); err != nil {
 		t.Fatalf("collect() error = %v", err)
 	}
@@ -221,11 +229,8 @@ func TestCollectUsesCriticalSeverity(t *testing.T) {
 func TestCollectKeepsKnownUnitsUpdated(t *testing.T) {
 	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
 	reader := &fakeReader{units: []Unit{{Name: "old.service", ActiveState: "inactive", SubState: "dead"}}}
-	st := &fakeStore{known: []string{"old.service"}}
+	st := &fakeStore{known: []store.Unit{{Name: "old.service"}}}
 	source := New(reader, st, discardLogger(), &testClock{now: base}, nil, nil)
-	if err := source.loadKnown(context.Background()); err != nil {
-		t.Fatalf("loadKnown() error = %v", err)
-	}
 	if err := source.collect(context.Background()); err != nil {
 		t.Fatalf("collect() error = %v", err)
 	}
@@ -281,6 +286,34 @@ func TestCollectRecordsUnloadedUnits(t *testing.T) {
 	st.mu.Unlock()
 	if unit.ActiveState != "failed" {
 		t.Fatalf("unit = %+v, want the new failure recorded", unit)
+	}
+}
+
+func TestCollectContinuesAfterARestart(t *testing.T) {
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	reader := &fakeReader{units: []Unit{
+		{Name: "backup.service", ActiveState: "failed", SubState: "failed"},
+		{Name: "noise.service", ActiveState: "failed", SubState: "failed"},
+	}}
+	st := &fakeStore{known: []store.Unit{
+		{Name: "backup.service", ActiveState: "failed"},
+		{Name: "noise.service", ActiveState: "failed"},
+		{Name: "mail.service", ActiveState: "failed"},
+	}, unitsErr: errors.New("database down")}
+	source := New(reader, st, discardLogger(), &testClock{now: base}, []string{"noise.service"}, nil)
+	if err := source.collect(t.Context()); err == nil {
+		t.Fatal("collect() error = nil, want the database error")
+	}
+	st.unitsErr = nil
+	if err := source.collect(t.Context()); err != nil {
+		t.Fatalf("collect() error = %v, want the next pass to work", err)
+	}
+	if !slices.Equal(st.forgotten, []string{"noise.service"}) {
+		t.Errorf("forgotten = %v, want the unit that is ignored now", st.forgotten)
+	}
+	// backup.service failed before the restart; mail.service recovered.
+	if kinds := st.eventKinds(); !slices.Equal(kinds, []string{"unit_recovered"}) {
+		t.Errorf("events = %v, want only the recovery", kinds)
 	}
 }
 

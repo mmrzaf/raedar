@@ -35,7 +35,7 @@ const (
 
 // Message is one outgoing message.
 type Message struct {
-	// Text is the message for Telegram.
+	// Text is the plain text for Telegram.
 	Text string
 	// SMS is the one-line message for SMS.
 	SMS string
@@ -176,11 +176,14 @@ func (c *telegramChannel) SendEach(ctx context.Context, message Message, chats [
 		chats = c.chatIDs
 	}
 	results := make([]chatSend, 0, len(chats))
+	text := truncateTelegram(message.Text)
 	for _, chatID := range chats {
+		// Without a parse mode Telegram shows the text as it is. Paths, unit
+		// names and errors may contain any character, and one stray < makes
+		// Telegram refuse a message in HTML mode.
 		form := url.Values{
 			"chat_id":                  {chatID},
-			"text":                     {message.Text},
-			"parse_mode":               {"HTML"},
+			"text":                     {text},
 			"disable_web_page_preview": {"true"},
 		}
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost,
@@ -405,11 +408,12 @@ func (e *refusedError) Unwrap() error { return e.err }
 
 // telegramRefusal wraps the errors that mean a Telegram chat cannot be
 // reached: 403 when the bot was blocked or removed from the chat, and 400
-// with "chat not found". Other failures, including 401 for a bad token,
-// stay retryable because an operator can fix them without losing the page.
+// with "chat not found". Every other failure stays retryable, including 401
+// for a bad token and any other 400, because giving up would lose the page.
 func telegramRefusal(err error) error {
 	var status *statusError
-	if errors.As(err, &status) && (status.code == http.StatusForbidden || status.code == http.StatusBadRequest) {
+	if errors.As(err, &status) && (status.code == http.StatusForbidden ||
+		status.code == http.StatusBadRequest && strings.Contains(status.msg, "chat not found")) {
 		return &refusedError{err: err}
 	}
 	return err
@@ -442,6 +446,24 @@ func sendJSON(client *http.Client, request *http.Request, out any) error {
 	}
 	if err := json.Unmarshal(trimmed, out); err != nil {
 		return fmt.Errorf("decode the response: %w", err)
+	}
+	return nil
+}
+
+// CheckTelegram asks the Bot API who the bot is, over the same route the
+// messages take. It sends no message.
+func CheckTelegram(ctx context.Context, cfg *config.Config) error {
+	client, err := OutboundClient(cfg, cfg.UsesProxy(config.ProxyTargetTelegram))
+	if err != nil {
+		return err
+	}
+	telegram := cfg.Notify.Telegram
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, telegram.APIURL+"/bot"+telegram.Token+"/getMe", nil)
+	if err != nil {
+		return SafeError(err)
+	}
+	if err := send(client, request); err != nil {
+		return SafeError(err)
 	}
 	return nil
 }

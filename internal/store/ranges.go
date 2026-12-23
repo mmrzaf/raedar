@@ -123,12 +123,13 @@ func (s *Store) RouteSeries(ctx context.Context, routeIDs []int64, r Range, sour
 type SlotBin struct {
 	// TS is the start of the bin.
 	TS time.Time
-	// CPUAvg and CPUMax are the CPU usage in millicores.
-	CPUAvg, CPUMax float64
+	// CPUAvg and CPUMax are the CPU usage in millicores; nil when no sample
+	// of the bin knows it.
+	CPUAvg, CPUMax *float64
 	// MemAvg and MemMax are the working-set memory in bytes.
 	MemAvg, MemMax float64
-	// NetRx and NetTx are the network traffic in bytes.
-	NetRx, NetTx int64
+	// NetRx and NetTx are the network traffic in bytes; nil like the CPU.
+	NetRx, NetTx *int64
 }
 
 // SlotSeries reads container data for the given slots, grouped into bins.
@@ -293,12 +294,15 @@ type ResourceBin struct {
 	// TS is the start of the bin.
 	TS time.Time
 	// CPU is the combined CPU usage in millicores: the slots' values are added
-	// at each sample time, and the bin averages those sums.
-	CPU float64
+	// at each sample time, and the bin averages those sums. A time at which
+	// one slot's CPU is unknown is left out, because its sum would be too
+	// low; nil when no time is left.
+	CPU *float64
 	// Memory is the combined working-set memory in bytes, combined like CPU.
 	Memory float64
-	// NetRx and NetTx are the network traffic of all slots in the bin, in bytes.
-	NetRx, NetTx int64
+	// NetRx and NetTx are the network traffic of all slots in the bin, in
+	// bytes, counted like the CPU.
+	NetRx, NetTx *int64
 	// Running is the average number of running containers. Only the minute
 	// tables record it, so it is valid only when HasRunning is true.
 	Running    float64
@@ -320,7 +324,10 @@ func (s *Store) ResourceSeries(ctx context.Context, slotIDs []int64, r Range, so
 			select date_bin($4::double precision * interval '1 second', ts, $2::timestamptz) as bin,
 			       avg(cpu), avg(mem), sum(rx), sum(tx), 0::double precision, false
 			from (
-				select ts, sum(cpu_avg) cpu, sum(mem_avg) mem, sum(net_rx_bytes) rx, sum(net_tx_bytes) tx
+				select ts, sum(mem_avg) mem,
+				       case when count(cpu_avg) = count(*) then sum(cpu_avg) end cpu,
+				       case when count(net_rx_bytes) = count(*) then sum(net_rx_bytes) end rx,
+				       case when count(net_tx_bytes) = count(*) then sum(net_tx_bytes) end tx
 				from slot_hour
 				where slot_id = any($1) and ts >= $2 and ts < $3
 				group by ts
@@ -332,8 +339,10 @@ func (s *Store) ResourceSeries(ctx context.Context, slotIDs []int64, r Range, so
 			select date_bin($4::double precision * interval '1 second', ts, $2::timestamptz) as bin,
 			       avg(cpu), avg(mem), sum(rx), sum(tx), avg(running), true
 			from (
-				select ts, sum(cpu_millicores) cpu, sum(mem_bytes) mem, sum(net_rx_bytes) rx,
-				       sum(net_tx_bytes) tx, sum(running::int) running
+				select ts, sum(mem_bytes) mem, sum(running::int) running,
+				       case when count(cpu_millicores) = count(*) then sum(cpu_millicores) end cpu,
+				       case when count(net_rx_bytes) = count(*) then sum(net_rx_bytes) end rx,
+				       case when count(net_tx_bytes) = count(*) then sum(net_tx_bytes) end tx
 				from slot_minute
 				where slot_id = any($1) and ts >= $2 and ts < $3
 				group by ts
@@ -359,4 +368,51 @@ func (s *Store) ResourceSeries(ctx context.Context, slotIDs []int64, r Range, so
 		return nil, fmt.Errorf("read resource series: %w", err)
 	}
 	return bins, nil
+}
+
+// AppDayStats is one app's request and latency data over a day.
+type AppDayStats struct {
+	// AppID is the app.
+	AppID int64
+	// Name is the app name.
+	Name string
+	// Requests counts the requests.
+	Requests int64
+	// S5xx counts the failing responses.
+	S5xx int64
+	// Latency is the summed latency histogram.
+	Latency Histogram
+}
+
+// AppDayStats sums the hourly data of every app over a time range.
+func (s *Store) AppDayStats(ctx context.Context, from, to time.Time) ([]AppDayStats, error) {
+	rows, err := s.pool.Query(ctx, `
+		select a.id, a.name, sum(rh.requests), sum(rh.s5xx), raedar_hist_sum(rh.latency)
+		from route_hour rh
+		join routes r on r.id = rh.route_id
+		join apps a on a.id = r.app_id
+		where rh.ts >= $1 and rh.ts < $2
+		group by a.id, a.name`, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read app day stats: %w", err)
+	}
+	defer rows.Close()
+	var stats []AppDayStats
+	for rows.Next() {
+		var (
+			entry     AppDayStats
+			histogram []int32
+		)
+		if err := rows.Scan(&entry.AppID, &entry.Name, &entry.Requests, &entry.S5xx, &histogram); err != nil {
+			return nil, fmt.Errorf("scan app day stats: %w", err)
+		}
+		if entry.Latency, err = LoadHistogram(histogram); err != nil {
+			return nil, fmt.Errorf("read app day stats: %w", err)
+		}
+		stats = append(stats, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read app day stats: %w", err)
+	}
+	return stats, nil
 }

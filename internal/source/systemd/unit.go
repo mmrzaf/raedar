@@ -19,13 +19,12 @@ type Unit struct {
 	Name string
 	// ActiveState and SubState are systemd's states.
 	ActiveState, SubState string
-	// Result is the result of the unit's last run, empty when it has none.
-	// For a timer it is the result of the unit the timer activates.
+	// Result is the result of a failed service's last run, empty otherwise.
 	Result string
-	// ExitStatus is the exit status of the last run, nil when there is none.
-	// For a timer it is the exit status of the unit the timer activates.
+	// ExitStatus is the exit status of a failed service's last run, nil
+	// otherwise.
 	ExitStatus *int
-	// Since is when the unit entered its current state, nil when unknown.
+	// Since is when a failed unit entered that state, nil otherwise.
 	Since *time.Time
 }
 

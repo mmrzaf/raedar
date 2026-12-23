@@ -17,7 +17,7 @@ Raedar stores everything in its own PostgreSQL database. Most Docker + Traefik h
 | `containers` | `docker_id` (primary key), `slot_id`, `name`, `image_ref`, `image_id`, `created_at`, `started_at`, `removed_at` |
 | `routes` | `id`, `name` (unique, `name@provider`), `app_id`, `kind` (`http`, `tcp`), `rule`, `domains` (text[]), `tls`, `passthrough`, `origin` (`labels`, `accesslog`), `first_seen`, `last_seen` |
 | `peers` | `name` (primary key), `last_heartbeat` |
-| `source_state` | `source` (primary key), `position` (jsonb: inode, offset and a checksum of the file's first bytes, or last log timestamp), `status`, `last_error`, `updated_at` |
+| `source_state` | `source` (primary key), `position` (jsonb: inode, offset and a checksum of the file's first bytes, or last log timestamp), `status`, `last_error`, `updated_at` (when the source last started or stopped working) |
 
 ### Measurements
 
@@ -34,7 +34,7 @@ Raedar stores everything in its own PostgreSQL database. Most Docker + Traefik h
 | `disk_hour` | `disk`, `ts` | `size_bytes`, `used_bytes_max`, `avail_bytes_min`, `inodes`, `inodes_used_max` |
 | `docker_disk` | `ts` | `images_bytes`, `images_reclaimable_bytes`, `build_cache_bytes`, `volumes_bytes`, `containers_bytes` |
 
-`route_minute` holds a row only for minutes with at least one request. `ts` is always the start of the minute, hour or window, stored in UTC. Hourly rows start on local hour boundaries of `RAEDAR_TZ`, so in a zone such as `Asia/Tehran` (UTC+03:30) they start at :30 UTC and every hour belongs to exactly one local hour of the day.
+`route_minute` holds a row only for minutes with at least one request. CPU and network are null in a `slot_minute` row that had no earlier reading to compare with, and in a `slot_hour` row made only of such minutes. `ts` is always the start of the minute, hour or window, stored in UTC. Hourly rows start on local hour boundaries of `RAEDAR_TZ`, so in a zone such as `Asia/Tehran` (UTC+03:30) they start at :30 UTC and every hour belongs to exactly one local hour of the day.
 
 ### Active checks
 
@@ -50,7 +50,7 @@ These hold synthetic checks only and are separate from `route_minute`, which des
 
 | Table | Content |
 |---|---|
-| `units` | Current state of the systemd units Raedar has seen; units not seen for 7 days are dropped: `name`, `active_state`, `sub_state`, `result`, `exit_status`, `since`, `last_seen` |
+| `units` | Current state of the systemd units that failed at some time; units not seen for 7 days are dropped: `name`, `active_state`, `sub_state`, `result`, `exit_status`, `since`, `last_seen` |
 | `certs` | Latest check per domain: `domain`, `route_id`, `checked_at`, `status`, `not_after`, `issuer`, `subject`, `sans`, `error` |
 | `baselines` | `route_id`, `hour_of_day` (0–23 in `RAEDAR_TZ`), `error_rate`, `p95_ms`, `days_used`, `computed_at` |
 | `events` | `id`, `ts`, `kind`, `severity`, `app_id`, `slot_id`, `route_id`, `subject`, `title`, `data` (jsonb), `parent_id` (the deploy a container step belongs to) |
@@ -109,9 +109,9 @@ A baseline needs at least 3 qualifying days. Otherwise it is stored as missing, 
 | Minute tables | 14 days | `RAEDAR_RETENTION_MINUTE` |
 | `path_window` | 7 days | `RAEDAR_RETENTION_PATHS` |
 | Hourly tables and `docker_disk` | 400 days | `RAEDAR_RETENTION_HOUR` |
-| Events, incidents, deliveries | 400 days | `RAEDAR_RETENTION_EVENTS` |
+| Events, incidents, deliveries, removed containers | 400 days | `RAEDAR_RETENTION_EVENTS` |
 
-400 days keeps a full year of hourly data for heatmaps and trends, plus a margin for comparing with the same period last year. Cleanup runs once a day and deletes in batches to keep transactions short.
+400 days keeps a full year of hourly data for heatmaps and trends, plus a margin for comparing with the same period last year. The newest container of every slot is kept whatever its age, because the next deploy is detected against it. Cleanup runs once a day and deletes in batches to keep transactions short.
 
 ## Size
 

@@ -16,13 +16,15 @@ Raedar delivers incident messages and the daily digest through three kinds of ch
 | `RAEDAR_NOTIFY_CRITICAL` | every configured channel |
 | `RAEDAR_DIGEST_CHANNELS` | `telegram,webhook` (those that are configured) |
 
-Warnings are recorded and included in the daily digest but do not page by default. Set `RAEDAR_NOTIFY_WARNING` to channels when you want warning pages too. `none` is also accepted explicitly to disable a route's pages.
+Warnings are recorded and included in the daily digest but do not page by default. Set `RAEDAR_NOTIFY_WARNING` to channels when you want warning pages too. `none` turns the pages of a severity off; with `RAEDAR_NOTIFY_CRITICAL=none`, `raedar check` warns that nothing pages.
+
+The digest is sent once a day at `RAEDAR_DIGEST_AT`. When Raedar was down at that time, it is sent at the next start of the same day.
 
 A resolution goes to the same channels the incident's opening message went to. With the defaults, SMS is used only for critical incidents and never for the digest.
 
 ## Flapping
 
-A subject that opens repeatedly can flood a channel even when its opening pages are in the pager cooldown. `RAEDAR_FLAP_WINDOW` (1 hour) and `RAEDAR_FLAP_MAX_PAGES` (1) limit how many **announced** episodes a (rule, subject) may produce in that window. A page that was never sent, because a deploy silence or quiet hours held it, does not consume the budget. Critical incidents bypass the budget, so a crash loop is never lost because an earlier warning used the last slot. Later warning opens are recorded as `dropped` deliveries and cancelled. Once the subject stays quiet for the window, the next page goes out normally. Set the window to `0` to disable flap suppression.
+A subject that opens repeatedly can flood a channel even when its opening pages are in the pager cooldown. `RAEDAR_FLAP_WINDOW` (1 hour) and `RAEDAR_FLAP_MAX_PAGES` (1) limit how many **announced** episodes a (rule, subject) may produce in that window. A page that was never sent, because a deploy silence or quiet hours held it, does not consume the budget. Critical incidents bypass the budget, so a crash loop is never lost because an earlier warning used the last slot. A later warning is held: when it resolves within 30 minutes it was a flap, and its page is cancelled; when it is still open after 30 minutes it is announced. One-shot events such as a single crash cannot last, so they are recorded as `dropped`. Once the subject stays quiet for the window, the next page goes out normally. Set the window to `0` to disable flap suppression.
 
 ## Telegram
 
@@ -32,7 +34,7 @@ A subject that opens repeatedly can flood a channel even when its opening pages 
 | `RAEDAR_TELEGRAM_CHAT_IDS` | Comma-separated chat IDs: a user, a group or a channel the bot can post to. |
 | `RAEDAR_TELEGRAM_API_URL` | Bot API base URL. Default `https://api.telegram.org`. Set it to use a self-hosted Bot API server or a relay. |
 
-Messages are sent with `sendMessage`, HTML formatting and link previews disabled. Each block starts with 🔴 (critical), 🟠 (warning) or ✅ (resolved).
+Messages are sent with `sendMessage` as plain text, without link previews, and cut at Telegram's limit of 4096 characters. Each block starts with 🔴 (critical), 🟠 (warning) or ✅ (resolved).
 
 ## SMS
 
@@ -163,11 +165,24 @@ mutes after the 30-day cap, so the silence list in the alerts column stays reada
 Every incident episode has one page per channel and recipient. The page moves
 through `pending`, `announced`, `resolving` and `resolved`, or ends as
 `cancelled` when it was acked, the app disabled alerts, the episode resolved
-before it was announced, or flap policy deliberately dropped it. Silence,
+before it was announced, or flap policy dropped a one-shot event. Silence,
 quiet hours, pager cooldown, rate limiting and transport failures only move the
 `due_at`; they never delete the obligation. The incident's panel shows the current
 state and the reason a page is waiting. The deliveries in the alerts column keep the audit row
 for every suppression, attempt and send.
+
+### An unreachable channel
+
+A dead channel cannot report itself, so Raedar records whether each one can be
+reached: from every message it sends and, for Telegram, from polling for
+commands, which notices an outage within a minute even when there is nothing to
+send. After 5 minutes a `raedar.source` warning opens under "Needs attention"
+and closes when the channel works again. SMS and webhooks are only tried when
+there is a message, so their state is the outcome of the last one. A recipient
+that refuses the bot does not count: Telegram answered.
+
+Configure a second channel for critical incidents. It is the only way to hear
+about an outage of the first without looking at the screen.
 
 ### Quiet hours
 
@@ -209,7 +224,7 @@ Raedar runs. It long-polls `getUpdates`; no webhook or open port is needed.
 | Command | Effect |
 |---|---|
 | `help` | show the command list |
-| `status` | open incidents and active silences |
+| `status` | the open incidents and active silences, with the IDs `ack` and `unmute` take |
 | `ack <id>` | acknowledge an open incident; all its later messages stop. A recurrence after it resolves pages again |
 | `mute <rule> <subject> <duration>` | silence one (rule, subject) |
 | `mute <rule> <subject> until <RFC3339>` | silence until a timestamp |
@@ -220,11 +235,11 @@ Durations use the configuration syntax: `30s`, `5m`, `2h`, `14d`, and a mute las
 
 ## Delivery
 
-- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot with HTTP 400 or 403, such as a chat the bot was removed from, is not retried: its page is cancelled and the reason is shown with the incident. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible with the incident. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
+- **Retries.** A failed delivery is retried after 10 seconds, 1 minute, 5 minutes, 15 minutes, 30 minutes and then hourly for as long as the incident is open. A temporary Telegram or SMS outage cannot lose a page. Only the recipient that failed is retried: another chat or number that already got the message is not contacted again. A Telegram chat that refuses the bot (HTTP 403, or 400 "chat not found"), such as a chat the bot was removed from or a chat ID that does not exist, is not retried: its page is cancelled and the reason is shown with the incident. Other errors, including a rejected token, stay retryable so the page survives until the operator fixes the configuration. Every attempt is recorded in `deliveries` and visible with the incident. Delivery is at-least-once: a crash after the provider accepted a message but before Raedar recorded it can repeat that message.
 - **Rate limits.** Per channel, at most `RAEDAR_RATE_LIMIT` messages per hour (30 by default) and at most `RAEDAR_SMS_RATE_LIMIT` per hour for SMS (10 by default). A page beyond the limit stays pending and goes out when the window allows it.
 - **Timeouts.** Each request has a 15-second timeout.
 - **Proxy.** `RAEDAR_OUTBOUND_PROXY` (an `http://` or `socks5://` URL) sends the outbound requests selected by `RAEDAR_OUTBOUND_PROXY_FOR` through a proxy. The setting names any of `telegram`, `sms`, `webhook` and `heartbeat`; `all` (the default) sends every request through it. A server that can reach its SMS provider directly but not Telegram sets `RAEDAR_OUTBOUND_PROXY_FOR=telegram,webhook,heartbeat`. The proxy does not affect the Docker API or PostgreSQL. This is for servers whose direct outbound access is blocked or filtered. The standard `HTTPS_PROXY` variable is ignored on purpose, so it cannot accidentally route Docker API calls through a proxy.
 
 ## Testing
 
-`raedar notify-test` sends a test message to every configured channel, or to one with `--channel telegram`, and prints the result of each delivery. It uses the same configuration as the running service, so it is normally run as `docker exec raedar raedar notify-test`.
+`raedar notify-test` sends a test message to every configured channel, or to one with `--channel telegram`, and prints the result of each delivery. It uses the same configuration as the running service, so it is normally run as `docker compose exec raedar raedar notify-test`.

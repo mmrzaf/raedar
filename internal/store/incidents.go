@@ -26,6 +26,9 @@ type Incident struct {
 	AppID   *int64
 	SlotID  *int64
 	RouteID *int64
+	// App is the name of the app AppID links to, "" without one. It is read
+	// with the incident and never written.
+	App string
 	// Severity is warning or critical.
 	Severity Severity
 	// OpenedAt is when the condition started holding.
@@ -52,14 +55,15 @@ func (i Incident) Acked() bool { return i.AckedAt != nil }
 
 // incidentColumns is the SELECT list scanIncident reads.
 const incidentColumns = `id, episode, rule, subject, app_id, slot_id, route_id, severity, opened_at,
-	resolved_at, one_shot, summary, details, acked_at, acked_by`
+	resolved_at, one_shot, summary, details, acked_at, acked_by,
+	coalesce((select name from apps where apps.id = incidents.app_id), '')`
 
 // scanIncident reads one row selected with incidentColumns into i, followed by
 // any extra columns.
 func scanIncident(row pgx.Row, i *Incident, extra ...any) error {
 	fields := append([]any{&i.ID, &i.Episode, &i.Rule, &i.Subject, &i.AppID, &i.SlotID,
 		&i.RouteID, &i.Severity, &i.OpenedAt, &i.ResolvedAt, &i.OneShot, &i.Summary,
-		&i.Details, &i.AckedAt, &i.AckedBy}, extra...)
+		&i.Details, &i.AckedAt, &i.AckedBy, &i.App}, extra...)
 	return row.Scan(fields...)
 }
 

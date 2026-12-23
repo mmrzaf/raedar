@@ -12,6 +12,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/rules"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -27,6 +28,8 @@ type fakeStore struct {
 	incidents    map[int64]store.Incident
 	pages        map[int64]store.Page
 	nextPage     int64
+	// reached holds the recorded state of the channels.
+	reached map[string]string
 }
 
 func newFakeStore() *fakeStore {
@@ -35,7 +38,22 @@ func newFakeStore() *fakeStore {
 		events:     map[store.EventKind][]store.Event{},
 		incidents:  map[int64]store.Incident{},
 		pages:      map[int64]store.Page{},
+		reached:    map[string]string{},
 	}
+}
+
+func (s *fakeStore) RecordSourceStatus(_ context.Context, source, status, _ string, _ time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reached[source] = status
+	return nil
+}
+
+func (s *fakeStore) ForgetSource(_ context.Context, source string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.reached, source)
+	return nil
 }
 
 func (s *fakeStore) addIncident(inc store.Incident) store.Incident {
@@ -458,11 +476,13 @@ func newNotifierForStore(t *testing.T, st *fakeStore, clk *testClock, channels .
 		clock:      clk,
 		channels:   map[Kind]Channel{},
 		limiters:   map[Kind]*limiter{},
+		reach:      map[Kind]*sourcestatus.Reporter{},
 		lastPageAt: clk.Now(),
 		formatter:  formatter{host: cfg.HostName, publicURL: cfg.PublicURL, location: time.UTC, now: clk.now},
 	}
 	for _, channel := range channels {
 		notifier.channels[channel.Kind()] = channel
+		notifier.reach[channel.Kind()] = sourcestatus.New(string(channel.Kind()), st, clk, discardLogger())
 		notifier.limiters[channel.Kind()] = &limiter{limit: cfg.Notify.RateLimit, window: time.Hour}
 	}
 	notifier.gate = &Gate{Store: st, Logger: discardLogger(), PageCritical: true}
@@ -480,7 +500,7 @@ func testIncident(id int64, severity store.Severity) store.Incident {
 	return store.Incident{
 		ID: id, Episode: 1, Rule: "route.errors", Subject: "shop@docker", Severity: severity,
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
-		Details: []byte(`{"rate":0.064,"app":"shop"}`),
+		App: "shop", Details: []byte(`{"rate":0.064}`),
 	}
 }
 

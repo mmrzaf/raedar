@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	_ "time/tzdata" // The distroless image has no zoneinfo files.
+	_ "time/tzdata" // The scratch image has no zoneinfo files.
 )
 
 // Exit codes returned by run.

@@ -79,14 +79,14 @@
 <span class="hs-checks">{{template "hostchecks" .}}</span>
 <span class="chevron" aria-hidden="true"></span>{{end}}
 
-{{define "hostchecks"}}{{$certs := 0}}{{$bad := 0}}{{range .Certs}}{{$certs = 1}}{{if .Attention}}{{$bad = 1}}{{end}}{{end}}{{$failed := 0}}{{range .Units}}{{if eq .ActiveState "failed"}}{{$failed = 1}}{{end}}{{end}}<span class="hs-check{{if $bad}} is-bad{{end}}">{{if $bad}}certificates need attention{{else if $certs}}{{plural (len .Certs) "certificate"}} fine{{else}}no certificates checked{{end}}</span><span class="hs-check{{if $failed}} is-bad{{end}}">{{if $failed}}failed units{{else if .Units}}{{plural (len .Units) "unit"}}, none failed{{else}}no systemd units{{end}}</span>{{end}}
+{{define "hostchecks"}}{{$certs := 0}}{{$bad := 0}}{{range .Certs}}{{$certs = 1}}{{if .Attention}}{{$bad = 1}}{{end}}{{end}}{{$failed := 0}}{{range .Units}}{{if eq .ActiveState "failed"}}{{$failed = 1}}{{end}}{{end}}<span class="hs-check{{if $bad}} is-bad{{end}}">{{if $bad}}certificates need attention{{else if $certs}}{{plural (len .Certs) "certificate"}} fine{{else}}no certificates checked{{end}}</span><span class="hs-check{{if $failed}} is-bad{{end}}">{{if $failed}}failed units{{else if .UnitsRead}}no failed units{{else}}no systemd units{{end}}</span>{{end}}
 
 {{define "approw"}}<span class="app-dot dot-{{.Status}}" title="{{if eq .Status "ok"}}OK{{else}}{{.Status}}{{end}}"></span>
 <span class="app-ident"><strong class="app-name">{{.Name}}</strong>{{if .Domains}}<span class="app-domains">{{range $i, $domain := .Domains}}{{if $i}}, {{end}}{{$domain}}{{end}}</span>{{end}}</span>
 <span class="app-traffic num" data-label="Requests"><span class="spark" data-values="{{range .Sparkline}}{{printf "%.0f" .}},{{end}}" aria-hidden="true"></span>{{rate .RequestsPerMinute}}</span>
 <span class="num app-errors{{if gt .ErrorRate 0.0}} has-errors{{end}}" data-label="5xx">{{printf "%.1f" .ErrorRate}}%{{if gt .ErrorBaseline 0.0}}{{if gt .ErrorRate .ErrorBaseline}} <span class="warn" title="above the usual {{printf "%.1f" .ErrorBaseline}}%">↑</span>{{end}}{{end}}</span>
 <span class="num app-p95" data-label="p95">{{.P95}}{{if and .P95.Known (gt .P95Baseline 0.0)}}{{if gt .P95.MS (mulf .P95Baseline 1.5)}} <span class="warn" title="usual {{latency .P95Baseline}}">↑</span>{{end}}{{end}}</span>
-<span class="num app-cpu" data-label="CPU">{{cpu .CPU}}</span>
+<span class="num app-cpu" data-label="CPU">{{with .CPU}}{{cpu .}}{{else}}<span class="muted" title="Known from the second reading on">—</span>{{end}}</span>
 <span class="num app-mem" data-label="Memory">{{bytes .Memory}}{{if gt .MemoryLimit 0}} <span class="muted" title="of the {{bytes .MemoryLimit}} limit">{{printf "%.0f" .MemoryUsage}}%</span>{{end}}</span>
 <span class="num app-containers" data-label="running">{{.Running}}/{{.Total}}{{if gt .Restarts 0}} <span class="warn" title="{{plural .Restarts "restart"}} in the last 24 h">↻{{.Restarts}}</span>{{end}}</span>
 <span class="app-deploy muted" data-label="Deployed">{{relative .LastDeploy}}</span>
@@ -100,7 +100,7 @@
 </a></li>{{end}}
 {{range .DownSources}}<li class="alert alert-{{if eq .Status "unavailable"}}critical{{else}}warning{{end}}"><a href="/about#sources">
   <span class="alert-what"><strong>{{.Label}}</strong> {{.Status}}{{if .LastError}}: {{.LastError}}{{end}}</span>
-  <span class="alert-when">source · updated {{relative .UpdatedAt}}</span>
+  <span class="alert-when">source · since {{datetime .Since}}</span>
 </a></li>{{end}}
 </ul>{{else}}<p class="all-clear"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Nothing needs attention</p>{{end}}{{end}}
 

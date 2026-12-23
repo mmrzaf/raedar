@@ -2,13 +2,14 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/rules"
 	"github.com/mmrzaf/raedar/internal/source/accesslog"
 	"github.com/mmrzaf/raedar/internal/source/containers"
@@ -16,6 +17,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/source/probe"
 	"github.com/mmrzaf/raedar/internal/source/systemd"
 	"github.com/mmrzaf/raedar/internal/source/tlscheck"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -25,7 +27,7 @@ type sourceView struct {
 	Label     string    `json:"label"`
 	Status    string    `json:"status"`
 	LastError string    `json:"last_error"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Since     time.Time `json:"since"`
 }
 
 // sourceLabels name the sources for people.
@@ -37,6 +39,9 @@ var sourceLabels = map[string]string{
 	systemd.SourceName:    "systemd units",
 	tlscheck.SourceName:   "Certificate checks",
 	probe.SourceName:      "Probes",
+	sourcestatus.Telegram: "Telegram",
+	sourcestatus.SMS:      "SMS",
+	sourcestatus.Webhook:  "Webhook",
 }
 
 // incidentView is one open incident.
@@ -95,9 +100,11 @@ type appView struct {
 	ErrorBaseline     float64   `json:"error_baseline"`
 	P95               latency   `json:"p95"`
 	P95Baseline       float64   `json:"p95_baseline"`
-	CPU               float64   `json:"cpu"`
-	Memory            int64     `json:"memory"`
-	MemoryLimit       int64     `json:"memory_limit"`
+	// CPU is the sum over the containers in millicores; nil while the use of
+	// one of them is unknown.
+	CPU         *float64 `json:"cpu"`
+	Memory      int64    `json:"memory"`
+	MemoryLimit int64    `json:"memory_limit"`
 	// MemoryUsage is the percentage of the limit; 0 without a limit.
 	MemoryUsage float64   `json:"memory_usage"`
 	Running     int       `json:"running"`
@@ -151,7 +158,10 @@ type overviewData struct {
 	Apps        []appView      `json:"apps"`
 	Certs       []certView     `json:"certs"`
 	Units       []unitView     `json:"units"`
-	Events      []eventView    `json:"events"`
+	// UnitsRead reports whether the units are being read. Units has only
+	// those that failed at some time.
+	UnitsRead bool        `json:"units_read"`
+	Events    []eventView `json:"events"`
 }
 
 // overviewEvents is how many recent events the overview lists.
@@ -161,7 +171,7 @@ const overviewEvents = 20
 func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	now := s.clock.Now()
 	model := s.model.Model()
-	data := &overviewData{HostName: s.cfg.HostName, Now: now, Version: s.version}
+	data := &overviewData{HostName: s.cfg.HostName, Now: now, Version: s.version, Incidents: []incidentView{}}
 	var err error
 	if data.Sources, err = s.sourceList(ctx); err != nil {
 		return nil, err
@@ -180,7 +190,7 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	for _, incident := range open {
 		view := incidentView{
 			ID: incident.ID, Rule: incident.Rule, Subject: s.cfg.SubjectNames.Display(incident.Subject),
-			App: s.incidentApp(incident), Severity: incident.Severity, Summary: incident.Summary,
+			App: incident.App, Severity: incident.Severity, Summary: incident.Summary,
 			OpenedAt: incident.OpenedAt, Duration: now.Sub(incident.OpenedAt),
 		}
 		if source, ok := sources[incident.Subject]; ok && incident.Rule == rules.RuleSourceFailed {
@@ -210,6 +220,7 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	if data.Units, err = s.unitViews(ctx); err != nil {
 		return nil, err
 	}
+	data.UnitsRead = unitsRead(data.Sources)
 	for _, source := range data.Sources {
 		if source.Status != store.StatusOK && !covered[source.Name] {
 			data.DownSources = append(data.DownSources, source)
@@ -226,32 +237,12 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 
 // appName returns the name of an app.
 func (s *Server) appName(model *discovery.Model, id int64) string {
-	if model == nil {
-		return ""
-	}
 	for _, app := range model.Apps {
 		if app.ID == id {
 			return app.Name
 		}
 	}
 	return ""
-}
-
-// incidentApp returns the app name an incident's details carry. Raedar writes
-// the details itself, so details it cannot read are a bug: logged, and the
-// incident shown without an app.
-func (s *Server) incidentApp(incident store.Incident) string {
-	if len(incident.Details) == 0 {
-		return ""
-	}
-	var details struct {
-		App string `json:"app"`
-	}
-	if err := json.Unmarshal(incident.Details, &details); err != nil {
-		s.logger.Warn("read incident details", "incident", incident.ID, "error", err)
-		return ""
-	}
-	return details.App
 }
 
 // hostView gathers the host strip.
@@ -287,7 +278,10 @@ func (s *Server) hostView(ctx context.Context, now time.Time) (*hostView, error)
 		view.Disks = append(view.Disks, diskOf(name, disks[name]))
 	}
 	usage, err := s.store.DockerDiskLatest(ctx)
-	if err == nil && usage != nil {
+	if err != nil {
+		return nil, err
+	}
+	if usage != nil {
 		view.Docker = &dockerDiskView{
 			Images: usage.ImagesBytes, Reclaimable: usage.ImagesReclaimableBytes,
 			BuildCache: usage.BuildCacheBytes, Volumes: usage.VolumesBytes, Layers: usage.ContainersBytes,
@@ -315,15 +309,15 @@ func summarize(incidents []incidentView, apps []appView, down []sourceView) summ
 			warnings++
 		}
 	}
-	detail := plural(len(apps), "app") + " monitored"
+	detail := humanize.Plural(len(apps), "app") + " monitored"
 	if len(down) > 0 {
 		detail = "Raedar is not collecting everything · " + detail
 	}
 	switch {
 	case critical > 0:
-		return summaryView{State: healthCritical, Title: plural(critical, "critical incident") + " open", Detail: detail}
+		return summaryView{State: healthCritical, Title: humanize.Plural(critical, "critical incident") + " open", Detail: detail}
 	case warnings > 0:
-		return summaryView{State: healthWarning, Title: plural(warnings, "incident") + " open", Detail: detail}
+		return summaryView{State: healthWarning, Title: humanize.Plural(warnings, "incident") + " open", Detail: detail}
 	}
 	var attention []string
 	for _, app := range apps {
@@ -336,12 +330,12 @@ func summarize(incidents []incidentView, apps []appView, down []sourceView) summ
 		return summaryView{State: healthWarning, Title: attention[0] + " needs attention",
 			Detail: "a container is stopped or unhealthy · " + detail}
 	case len(attention) > 1:
-		return summaryView{State: healthWarning, Title: plural(len(attention), "app") + " need attention: " + strings.Join(attention, ", "),
+		return summaryView{State: healthWarning, Title: humanize.Plural(len(attention), "app") + " need attention: " + strings.Join(attention, ", "),
 			Detail: "containers are stopped or unhealthy · " + detail}
 	case len(down) == 1:
 		return summaryView{State: healthWarning, Title: down[0].Label + " " + down[0].Status, Detail: detail}
 	case len(down) > 1:
-		return summaryView{State: healthWarning, Title: plural(len(down), "source") + " need attention", Detail: detail}
+		return summaryView{State: healthWarning, Title: humanize.Plural(len(down), "source") + " need attention", Detail: detail}
 	}
 	return summaryView{State: healthOK, Title: "All systems normal", Detail: detail}
 }
@@ -368,9 +362,6 @@ func diskOf(name string, samples []store.DiskMinute) diskView {
 
 // appViews gathers the overview rows. open holds the open incidents.
 func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[store.IncidentKey]store.Incident, now time.Time) ([]appView, error) {
-	if model == nil {
-		return nil, nil
-	}
 	baselines, err := s.store.Baselines(ctx)
 	if err != nil {
 		return nil, err
@@ -442,7 +433,9 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 		view.ErrorBaseline = mean(errorBaseline)
 		view.P95Baseline = mean(p95Baseline)
 		view.Sparkline = sparkline(hourly[app.ID], sparkFrom)
-		// Containers.
+		// Containers. A sum of limits means nothing once one container has none.
+		unlimited := false
+		cpu, cpuKnown := 0.0, true
 		for _, slot := range app.Slots {
 			view.Total++
 			if slot.Container == nil {
@@ -452,10 +445,16 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 				view.Running++
 			}
 			if sample, ok := slots[slot.ID]; ok {
-				view.CPU += float64(sample.CPUMillicores)
+				if sample.CPUMillicores != nil {
+					cpu += float64(*sample.CPUMillicores)
+				} else {
+					cpuKnown = false
+				}
 				view.Memory += sample.MemBytes
 				if sample.MemLimitBytes != nil {
 					view.MemoryLimit += *sample.MemLimitBytes
+				} else {
+					unlimited = true
 				}
 			}
 		}
@@ -463,6 +462,12 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 			if event.AppID != nil && *event.AppID == app.ID {
 				view.Restarts++
 			}
+		}
+		if cpuKnown {
+			view.CPU = &cpu
+		}
+		if unlimited {
+			view.MemoryLimit = 0
 		}
 		view.MemoryUsage = percentOf(view.Memory, view.MemoryLimit)
 		view.LastDeploy = deploys[app.ID]
@@ -571,6 +576,13 @@ func (s *Server) unitViews(ctx context.Context) ([]unitView, error) {
 	return views, nil
 }
 
+// unitsRead reports whether systemd is being read.
+func unitsRead(sources []sourceView) bool {
+	return slices.ContainsFunc(sources, func(source sourceView) bool {
+		return source.Name == systemd.SourceName && source.Status == store.StatusOK
+	})
+}
+
 // mean returns the average of the values, 0 when there are none.
 func mean(values []float64) float64 {
 	if len(values) == 0 {
@@ -602,7 +614,7 @@ func (s *Server) sourceList(ctx context.Context) ([]sourceView, error) {
 	}
 	views := make([]sourceView, 0, len(states))
 	for _, state := range states {
-		view := sourceView{Name: state.Source, Label: sourceLabels[state.Source], Status: state.Status, UpdatedAt: state.UpdatedAt}
+		view := sourceView{Name: state.Source, Label: sourceLabels[state.Source], Status: state.Status, Since: state.Since}
 		if view.Label == "" {
 			view.Label = state.Source
 		}

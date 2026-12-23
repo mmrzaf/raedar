@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // SlotMinute is one row of the slot_minute table.
@@ -15,14 +13,15 @@ type SlotMinute struct {
 	// TS is the start of the minute, in UTC.
 	TS time.Time
 	// CPUMillicores is the CPU the container used in the minute, in
-	// millicores.
-	CPUMillicores int
+	// millicores; nil when there was no earlier reading to compare with.
+	CPUMillicores *int
 	// MemBytes is the container's working set memory.
 	MemBytes int64
 	// MemLimitBytes is the container's memory limit; nil when it has none.
 	MemLimitBytes *int64
-	// NetRxBytes and NetTxBytes are the network traffic in the minute.
-	NetRxBytes, NetTxBytes int64
+	// NetRxBytes and NetTxBytes are the network traffic in the minute; nil
+	// like CPUMillicores.
+	NetRxBytes, NetTxBytes *int64
 	// Running reports whether the container was running at the sample.
 	Running bool
 }
@@ -104,17 +103,17 @@ type Cert struct {
 }
 
 // InsertSlotMinute records one container sample, replacing a sample of the
-// same minute.
+// same minute. An unknown CPU or network value leaves the known one in place.
 func (s *Store) InsertSlotMinute(ctx context.Context, sample SlotMinute) error {
 	_, err := s.pool.Exec(ctx, `
 		insert into slot_minute (slot_id, ts, cpu_millicores, mem_bytes, mem_limit_bytes, net_rx_bytes, net_tx_bytes, running)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (slot_id, ts) do update set
-			cpu_millicores = excluded.cpu_millicores,
+			cpu_millicores = coalesce(excluded.cpu_millicores, slot_minute.cpu_millicores),
 			mem_bytes = excluded.mem_bytes,
 			mem_limit_bytes = excluded.mem_limit_bytes,
-			net_rx_bytes = excluded.net_rx_bytes,
-			net_tx_bytes = excluded.net_tx_bytes,
+			net_rx_bytes = coalesce(excluded.net_rx_bytes, slot_minute.net_rx_bytes),
+			net_tx_bytes = coalesce(excluded.net_tx_bytes, slot_minute.net_tx_bytes),
 			running = excluded.running`,
 		sample.SlotID, sample.TS, sample.CPUMillicores, sample.MemBytes, sample.MemLimitBytes,
 		sample.NetRxBytes, sample.NetTxBytes, sample.Running)
@@ -205,21 +204,17 @@ func (s *Store) UpsertUnit(ctx context.Context, unit Unit) error {
 	return nil
 }
 
-// UnitNames returns the names of the units that are recorded.
-func (s *Store) UnitNames(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `select name from units`)
-	if err != nil {
-		return nil, fmt.Errorf("read unit names: %w", err)
+// ForgetUnits removes the rows of units that are no longer read.
+func (s *Store) ForgetUnits(ctx context.Context, names []string) error {
+	if _, err := s.pool.Exec(ctx, `delete from units where name = any($1)`, names); err != nil {
+		return fmt.Errorf("forget units: %w", err)
 	}
-	defer rows.Close()
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read unit names: %w", err)
-	}
-	return names, nil
+	return nil
 }
 
-// UpsertCert records the latest check of one domain.
+// UpsertCert records the latest check of one domain. A check that could not
+// connect says nothing about the certificate, so what the last successful one
+// saw is kept.
 func (s *Store) UpsertCert(ctx context.Context, cert Cert) error {
 	sans := cert.SANs
 	if sans == nil {
@@ -232,10 +227,10 @@ func (s *Store) UpsertCert(ctx context.Context, cert Cert) error {
 			route_id = excluded.route_id,
 			checked_at = excluded.checked_at,
 			status = excluded.status,
-			not_after = excluded.not_after,
-			issuer = excluded.issuer,
-			subject = excluded.subject,
-			sans = excluded.sans,
+			not_after = case when excluded.status = 'error' then certs.not_after else excluded.not_after end,
+			issuer = case when excluded.status = 'error' then certs.issuer else excluded.issuer end,
+			subject = case when excluded.status = 'error' then certs.subject else excluded.subject end,
+			sans = case when excluded.status = 'error' then certs.sans else excluded.sans end,
 			error = excluded.error`,
 		cert.Domain, cert.RouteID, cert.CheckedAt, cert.Status, cert.NotAfter,
 		cert.Issuer, cert.Subject, sans, nullableString(cert.Error))

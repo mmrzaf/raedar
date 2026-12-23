@@ -224,20 +224,19 @@ func TestRoutesFromLabels(t *testing.T) {
 
 func TestDefaultRouterApp(t *testing.T) {
 	app := &App{Name: "shop"}
-	containers := []*Container{
-		{ID: "a", App: app, Labels: map[string]string{
+	containers := map[string]*Container{
+		"a": {ID: "a", App: app, Labels: map[string]string{
 			labelComposeService: "api",
 			labelComposeProject: "shop",
 		}},
-		{ID: "b", App: &App{Name: "standalone"}, Labels: map[string]string{}},
+		"b": {ID: "b", App: &App{Name: "standalone"}, Labels: map[string]string{}},
 	}
 	tests := []struct {
 		name       string
 		routerName string
 		wantApp    string
-		wantOK     bool
 	}{
-		{name: "default docker router", routerName: "api-shop@docker", wantApp: "shop", wantOK: true},
+		{name: "default docker router", routerName: "api-shop@docker", wantApp: "shop"},
 		{name: "file provider", routerName: "api-shop@file"},
 		{name: "internal router", routerName: "api@internal"},
 		{name: "unknown service", routerName: "web-shop@docker"},
@@ -246,12 +245,12 @@ func TestDefaultRouterApp(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := defaultRouterApp(containers, tt.routerName)
-			if ok != tt.wantOK {
-				t.Fatalf("defaultRouterApp(%q) ok = %v, want %v", tt.routerName, ok, tt.wantOK)
+			got := ""
+			if app := defaultRouterApp(containers, tt.routerName); app != nil {
+				got = app.Name
 			}
-			if ok && got.Name != tt.wantApp {
-				t.Errorf("defaultRouterApp(%q) = %q, want %q", tt.routerName, got.Name, tt.wantApp)
+			if got != tt.wantApp {
+				t.Errorf("defaultRouterApp(%q) = %q, want %q", tt.routerName, got, tt.wantApp)
 			}
 		})
 	}

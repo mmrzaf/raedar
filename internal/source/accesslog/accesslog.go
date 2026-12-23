@@ -92,7 +92,18 @@ type Source struct {
 
 	mu        sync.Mutex
 	connected *docker.Client
-	lastTime  time.Time
+
+	// loaded reports whether the saved position was read. From then on the
+	// position is followed in memory: the saved one is behind the lines
+	// already counted by up to a flush, or by a whole database outage, and a
+	// retry that started from it would count them twice.
+	loaded bool
+	// position is where file mode reads next, nil before the first start.
+	position *filePosition
+	// lastTime is the Docker timestamp of the last line container mode read,
+	// zero before the first one, and followed is when it started following.
+	lastTime time.Time
+	followed time.Time
 }
 
 // New returns an access log source.
@@ -141,17 +152,19 @@ func (s *Source) Run(ctx context.Context) error {
 
 // runFile follows the access log file until ctx is done.
 func (s *Source) runFile(ctx context.Context) error {
-	position, err := s.loadFilePosition(ctx)
-	if err != nil {
+	if err := s.loadFilePosition(ctx); err != nil {
 		return err
 	}
-	reader, started, err := openFollower(s.options.Path, position)
+	reader, started, err := openFollower(s.options.Path, s.position)
 	if err != nil {
 		return err
 	}
 	defer reader.close()
 	if started.Lost {
-		s.recordLoss(ctx, position)
+		s.recordLoss(ctx, s.position)
+	}
+	if started.Lost || s.position == nil {
+		s.setFilePosition(reader.position())
 	}
 	s.status.Report(ctx, store.StatusOK, nil)
 	for ctx.Err() == nil {
@@ -166,16 +179,24 @@ func (s *Source) runFile(ctx context.Context) error {
 			return err
 		}
 		line, ok := parseLine([]byte(text))
-		if !ok {
+		if ok {
+			at.Time = line.Time
+			if err := s.measure(ctx, line); err != nil {
+				return err
+			}
+		} else {
 			s.logger.Debug("skipping a line that is not an access log entry")
-			continue
+			at.Time = s.position.Time
 		}
-		at.Time = line.Time
-		if err := s.measure(ctx, line, marshalPosition(at)); err != nil {
-			return err
-		}
+		s.setFilePosition(at)
 	}
 	return nil
+}
+
+// setFilePosition records that every line before position is dealt with.
+func (s *Source) setFilePosition(position filePosition) {
+	s.position = &position
+	s.counter.SetPosition(marshalPosition(position))
 }
 
 // recordLoss records that lines after the saved position could not be read
@@ -252,13 +273,18 @@ func (s *Source) runContainer(ctx context.Context) error {
 	return nil
 }
 
-// readLogs reads the container's output line by line until the stream ends.
+// readLogs reads the container's output line by line until the stream ends or
+// a line cannot be counted.
 func (s *Source) readLogs(ctx context.Context, logs io.ReadCloser) error {
 	reader := bufio.NewReader(logs)
+	// Docker repeats the line the stream was requested from.
+	read := s.lastTime
 	for {
 		text, err := reader.ReadString('\n')
 		if text != "" {
-			s.handleContainerLine(ctx, strings.TrimRight(text, "\r\n"))
+			if err := s.handleContainerLine(ctx, strings.TrimRight(text, "\r\n"), read); err != nil {
+				return err
+			}
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
@@ -271,39 +297,39 @@ func (s *Source) readLogs(ctx context.Context, logs io.ReadCloser) error {
 
 // handleContainerLine parses one container log line, which Docker prefixes
 // with its own timestamp. Lines that are not access log entries, such as
-// Traefik's own log output, are skipped.
-func (s *Source) handleContainerLine(ctx context.Context, text string) {
+// Traefik's own log output, are skipped, and so are the lines up to read, which
+// an earlier stream returned. A line that cannot be counted is an error, and
+// the next stream returns it again.
+func (s *Source) handleContainerLine(ctx context.Context, text string, read time.Time) error {
 	stamp, rest, found := strings.Cut(text, " ")
 	if !found {
-		return
+		return nil
 	}
 	when, err := time.Parse(time.RFC3339Nano, stamp)
 	if err != nil {
 		s.logger.Debug("skipping a container log line without a timestamp")
-		return
+		return nil
 	}
-	if !s.lastTime.IsZero() && !when.After(s.lastTime) {
-		return // already read before the restart
+	if !read.IsZero() && !when.After(read) {
+		return nil
+	}
+	if line, ok := parseLine([]byte(rest)); ok {
+		if err := s.measure(ctx, line); err != nil {
+			return err
+		}
 	}
 	s.lastTime = when
-	position := marshalPosition(containerPosition{Time: when})
-	line, ok := parseLine([]byte(rest))
-	if !ok {
-		s.counter.SetPosition(position)
-		return
-	}
-	if err := s.measure(ctx, line, position); err != nil && ctx.Err() == nil {
-		s.logger.Warn("count access log line", slog.String("error", err.Error()))
-	}
+	s.counter.SetPosition(marshalPosition(containerPosition{Time: when}))
+	return nil
 }
 
 // measure counts one parsed line.
-func (s *Source) measure(ctx context.Context, line Line, position []byte) error {
+func (s *Source) measure(ctx context.Context, line Line) error {
 	route, err := s.model.LookupRoute(ctx, line.RouterName)
 	if err != nil {
 		return err
 	}
-	if err := s.counter.Add(ctx, aggregate.Measurement{
+	return s.counter.Add(ctx, aggregate.Measurement{
 		RouteID:      route.ID,
 		Time:         line.Time,
 		Method:       line.Method,
@@ -313,11 +339,7 @@ func (s *Source) measure(ctx context.Context, line Line, position []byte) error 
 		Bytes:        line.Bytes,
 		LatencyMS:    float64(line.Duration) / float64(time.Millisecond),
 		CountLatency: line.countLatency(route.LatencyIgnore),
-	}); err != nil {
-		return err
-	}
-	s.counter.SetPosition(position)
-	return nil
+	})
 }
 
 // client returns the connected Docker client, connecting when needed.
@@ -338,11 +360,11 @@ func (s *Source) client(ctx context.Context) (*docker.Client, error) {
 	return client, nil
 }
 
-// since returns the time container logs are requested from: after the last
-// read line, or from now when nothing was read yet.
+// since returns the time container logs are requested from: the last line
+// read, or when Raedar started to follow while there is none.
 func (s *Source) since() time.Time {
 	if s.lastTime.IsZero() {
-		return s.clock.Now()
+		return s.followed
 	}
 	return s.lastTime
 }
@@ -357,37 +379,39 @@ func (s *Source) wait(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// loadFilePosition returns the saved position when it is a file position.
-func (s *Source) loadFilePosition(ctx context.Context) (*filePosition, error) {
-	data, err := s.state.SourcePosition(ctx, SourceName)
-	if err != nil {
-		return nil, err
+// loadFilePosition reads the saved position, once. A position saved in
+// container mode is ignored.
+func (s *Source) loadFilePosition(ctx context.Context) error {
+	if s.loaded {
+		return nil
 	}
-	if len(data) == 0 {
-		return nil, nil
-	}
-	var position filePosition
-	if err := json.Unmarshal(data, &position); err != nil {
-		return nil, nil
-	}
-	if position.Inode == 0 {
-		return nil, nil
-	}
-	return &position, nil
-}
-
-// loadContainerPosition returns the saved position when it is a log
-// timestamp.
-func (s *Source) loadContainerPosition(ctx context.Context) error {
 	data, err := s.state.SourcePosition(ctx, SourceName)
 	if err != nil {
 		return err
 	}
-	if len(data) == 0 {
+	s.loaded = true
+	var position filePosition
+	if len(data) == 0 || json.Unmarshal(data, &position) != nil || position.Inode == 0 {
 		return nil
 	}
+	s.position = &position
+	return nil
+}
+
+// loadContainerPosition reads the saved position, once. A position saved in
+// file mode names the time of its last line, which serves as well.
+func (s *Source) loadContainerPosition(ctx context.Context) error {
+	if s.loaded {
+		return nil
+	}
+	data, err := s.state.SourcePosition(ctx, SourceName)
+	if err != nil {
+		return err
+	}
+	s.loaded = true
+	s.followed = s.clock.Now()
 	var position containerPosition
-	if err := json.Unmarshal(data, &position); err != nil {
+	if len(data) == 0 || json.Unmarshal(data, &position) != nil {
 		return nil
 	}
 	s.lastTime = position.Time.UTC()

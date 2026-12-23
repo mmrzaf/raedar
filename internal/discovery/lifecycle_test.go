@@ -123,14 +123,17 @@ func TestClassifierSequences(t *testing.T) {
 			want:   []LifecycleEvent{{Kind: "removed", Time: at(0)}},
 		},
 		{
-			name: "destroy cancels a pending crash",
+			name: "destroy after a crash records both",
 			events: []docker.Event{
 				withExitCode(dockerEvent("die", at(time.Second)), 1),
 				dockerEvent("destroy", at(2*time.Second)),
 			},
 			flushAt: at(5 * time.Second),
 			flushed: true,
-			want:    []LifecycleEvent{{Kind: "removed", Time: at(2 * time.Second)}},
+			want: []LifecycleEvent{
+				{Kind: "crashed", ExitCode: 1, Time: at(time.Second)},
+				{Kind: "removed", Time: at(2 * time.Second)},
+			},
 		},
 		{
 			name: "create and rename produce nothing",

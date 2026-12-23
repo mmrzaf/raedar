@@ -92,8 +92,6 @@ type ContainerInspect struct {
 	Created time.Time
 	// StartedAt is when the container last started.
 	StartedAt time.Time
-	// FinishedAt is when the container last exited.
-	FinishedAt time.Time
 	// State is created, running, paused, restarting, exited or dead.
 	State string
 	// Health is starting, healthy or unhealthy, empty without a health check.
@@ -121,12 +119,11 @@ func (c *Client) Inspect(ctx context.Context, id string) (ContainerInspect, erro
 		Image   string `json:"Image"`
 		Created string `json:"Created"`
 		State   struct {
-			Status     string `json:"Status"`
-			ExitCode   int    `json:"ExitCode"`
-			OOMKilled  bool   `json:"OOMKilled"`
-			StartedAt  string `json:"StartedAt"`
-			FinishedAt string `json:"FinishedAt"`
-			Health     *struct {
+			Status    string `json:"Status"`
+			ExitCode  int    `json:"ExitCode"`
+			OOMKilled bool   `json:"OOMKilled"`
+			StartedAt string `json:"StartedAt"`
+			Health    *struct {
 				Status string `json:"Status"`
 			} `json:"Health"`
 		} `json:"State"`
@@ -158,7 +155,6 @@ func (c *Client) Inspect(ctx context.Context, id string) (ContainerInspect, erro
 		Labels:        raw.Config.Labels,
 		Created:       parseTime(raw.Created),
 		StartedAt:     parseTime(raw.State.StartedAt),
-		FinishedAt:    parseTime(raw.State.FinishedAt),
 		State:         raw.State.Status,
 		ExitCode:      raw.State.ExitCode,
 		OOMKilled:     raw.State.OOMKilled,

@@ -27,8 +27,10 @@ const (
 type Store interface {
 	// UpsertUnit records the state of one unit.
 	UpsertUnit(ctx context.Context, unit store.Unit) error
-	// UnitNames returns the names of the units that are recorded.
-	UnitNames(ctx context.Context) ([]string, error)
+	// Units returns every recorded unit.
+	Units(ctx context.Context) ([]store.Unit, error)
+	// ForgetUnits removes recorded units.
+	ForgetUnits(ctx context.Context, names []string) error
 	// AddEvent records one event.
 	AddEvent(ctx context.Context, event store.Event) (int64, error)
 	// RecordSourceStatus records the state of one source.
@@ -47,7 +49,9 @@ type Source struct {
 	critical []string
 	interval time.Duration
 
-	mu     sync.Mutex
+	mu sync.Mutex
+	// loaded reports whether the recorded units were read.
+	loaded bool
 	known  map[string]bool
 	failed map[string]bool
 	// unloaded holds the known units systemd no longer lists, so each is
@@ -74,9 +78,6 @@ func New(reader Reader, st Store, logger *slog.Logger, clock clock.Clock, ignore
 
 // Run reads the units every interval until ctx is done.
 func (s *Source) Run(ctx context.Context) error {
-	if err := s.loadKnown(ctx); err != nil {
-		return err
-	}
 	next := s.clock.After(0)
 	for {
 		select {
@@ -91,23 +92,46 @@ func (s *Source) Run(ctx context.Context) error {
 	}
 }
 
-// loadKnown reads the units that already have a row, so that units which left
-// the failed state are kept up to date.
+// loadKnown reads the units that already have a row, once, so that units which
+// left the failed state are kept up to date and a unit that failed before a
+// restart is not reported as a new failure. The rows of units that are ignored
+// now are removed, because nothing would update them any more.
 func (s *Source) loadKnown(ctx context.Context) error {
-	names, err := s.store.UnitNames(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loaded {
+		return nil
+	}
+	units, err := s.store.Units(ctx)
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, name := range names {
-		s.known[name] = true
+	var ignored []string
+	for _, unit := range units {
+		if Matches(s.ignore, unit.Name) {
+			ignored = append(ignored, unit.Name)
+			continue
+		}
+		s.known[unit.Name] = true
+		if unit.ActiveState == "failed" {
+			s.failed[unit.Name] = true
+		}
 	}
+	if len(ignored) > 0 {
+		if err := s.store.ForgetUnits(ctx, ignored); err != nil {
+			return err
+		}
+	}
+	s.loaded = true
 	return nil
 }
 
 // collect reads the units once.
 func (s *Source) collect(ctx context.Context) error {
+	if err := s.loadKnown(ctx); err != nil {
+		s.status.Report(ctx, store.StatusUnavailable, err)
+		return err
+	}
 	units, err := s.reader.ListUnits(ctx)
 	if err != nil {
 		s.status.Report(ctx, store.StatusUnavailable, err)

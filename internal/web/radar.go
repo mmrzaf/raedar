@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -225,7 +226,7 @@ func (s *Server) panel(request *http.Request) (*panelView, error) {
 	var app *discovery.App
 	switch panel.Kind {
 	case "app":
-		if model == nil || model.Apps[panel.Name] == nil {
+		if model.Apps[panel.Name] == nil {
 			return nil, errNoPanel
 		}
 		app = model.Apps[panel.Name]
@@ -233,7 +234,7 @@ func (s *Server) panel(request *http.Request) (*panelView, error) {
 	default:
 		panel.Views = []string{viewCharts, viewPatterns}
 	}
-	if !containsString(panel.Views, panel.View) {
+	if !slices.Contains(panel.Views, panel.View) {
 		panel.View = viewCharts
 	}
 	var err error
@@ -305,23 +306,18 @@ func (s *Server) openIncident(request *http.Request, panel *panelView, raw strin
 }
 
 // incidentAppName returns the app an incident belongs to, by its app or route
-// link or, for rules that name it, its details.
+// link.
 func (s *Server) incidentAppName(incident store.Incident) string {
 	model := s.model.Model()
-	if model != nil {
-		for name, app := range model.Apps {
-			if incident.AppID != nil && app.ID == *incident.AppID {
+	for name, app := range model.Apps {
+		if incident.AppID != nil && app.ID == *incident.AppID {
+			return name
+		}
+		for _, route := range app.Routes {
+			if incident.RouteID != nil && route.ID == *incident.RouteID {
 				return name
 			}
-			for _, route := range app.Routes {
-				if incident.RouteID != nil && route.ID == *incident.RouteID {
-					return name
-				}
-			}
 		}
-	}
-	if name := s.incidentApp(incident); model != nil && model.Apps[name] != nil {
-		return name
 	}
 	return ""
 }
@@ -373,7 +369,7 @@ func (s *Server) sideData(ctx context.Context, message string) (sideView, error)
 	for _, incident := range incidents {
 		data.Incidents = append(data.Incidents, resolvedView{
 			ID: incident.ID, Rule: incident.Rule, Subject: s.cfg.SubjectNames.Display(incident.Subject),
-			App: s.incidentApp(incident), Severity: incident.Severity, Summary: incident.Summary,
+			App: incident.App, Severity: incident.Severity, Summary: incident.Summary,
 			OpenedAt: incident.OpenedAt, Duration: incident.ResolvedAt.Sub(incident.OpenedAt),
 		})
 	}
@@ -431,13 +427,11 @@ func (s *Server) movedPatterns(w http.ResponseWriter, request *http.Request) {
 	source := request.URL.Query()
 	query := url.Values{"view": {viewPatterns}, "host": {"1"}}
 	subject := source.Get("subject")
-	if model := s.model.Model(); model != nil {
-		for name, app := range model.Apps {
-			for _, candidate := range s.panelSubjects(app) {
-				if candidate.Value() == subject {
-					query.Del("host")
-					query.Set("app", name)
-				}
+	for name, app := range s.model.Model().Apps {
+		for _, candidate := range s.panelSubjects(app) {
+			if candidate.Value() == subject {
+				query.Del("host")
+				query.Set("app", name)
 			}
 		}
 	}

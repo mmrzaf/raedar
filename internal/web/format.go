@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -103,20 +104,20 @@ func rateText(perMinute float64) string {
 	}
 }
 
+// certLeft formats the days left until a certificate expires.
+func certLeft(days float64) string {
+	if days < 0 {
+		return "expired"
+	}
+	return forecastText(days)
+}
+
 // forecastText formats the days left until a disk is full.
 func forecastText(days float64) string {
 	if days > maxForecastDays {
 		return "over a year"
 	}
-	return plural(int(math.Round(math.Max(days, 1))), "day")
-}
-
-// plural formats a count with a noun, adding an s for anything but one.
-func plural(n int, noun string) string {
-	if n == 1 {
-		return "1 " + noun
-	}
-	return strconv.Itoa(n) + " " + noun + "s"
+	return humanize.Plural(int(math.Round(math.Max(days, 1))), "day")
 }
 
 // relativeTime returns a compact relative time such as "3 h ago".
@@ -138,60 +139,6 @@ func relativeTime(now, at time.Time) string {
 	default:
 		return fmt.Sprintf("%d d ago", int(delta.Hours()/24))
 	}
-}
-
-// durationText returns a compact duration.
-func durationText(d time.Duration) string {
-	if d <= 0 {
-		return "0 min"
-	}
-	if d < time.Minute {
-		return "less than a minute"
-	}
-	minutes := int(d.Round(time.Minute) / time.Minute)
-	if minutes < 60 {
-		return fmt.Sprintf("%d min", minutes)
-	}
-	if minutes >= 24*60 {
-		days := minutes / (24 * 60)
-		hours := (minutes - days*24*60) / 60
-		if hours == 0 {
-			return fmt.Sprintf("%d d", days)
-		}
-		return fmt.Sprintf("%d d %d h", days, hours)
-	}
-	hours := minutes / 60
-	minutes -= hours * 60
-	if minutes == 0 {
-		return fmt.Sprintf("%d h", hours)
-	}
-	return fmt.Sprintf("%d h %d min", hours, minutes)
-}
-
-// bytesText formats a byte count.
-func bytesText(value int64) string {
-	number := float64(value)
-	if number <= 0 {
-		return "0 B"
-	}
-	units := []string{"B", "KB", "MB", "GB", "TB"}
-	unit := 0
-	for number >= 1024 && unit < len(units)-1 {
-		number /= 1024
-		unit++
-	}
-	if unit == 0 {
-		return fmt.Sprintf("%.0f %s", number, units[unit])
-	}
-	return fmt.Sprintf("%.1f %s", number, units[unit])
-}
-
-// countText formats a count with a k suffix.
-func countText(value int64) string {
-	if value >= 1000 {
-		return fmt.Sprintf("%.1fk", float64(value)/1000)
-	}
-	return strconv.FormatInt(value, 10)
 }
 
 // meterLevel classifies a usage percentage for a meter: ok below 75, warn

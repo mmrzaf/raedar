@@ -3,9 +3,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"testing"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -104,6 +107,27 @@ func TestNextDaily(t *testing.T) {
 	}
 }
 
+func TestFirstDigestCatchesUpTheSameDay(t *testing.T) {
+	location := time.FixedZone("test", 3*3600+1800)
+	at := func(day, hour int) time.Time { return time.Date(2026, 10, day, hour, 0, 0, 0, location) }
+	nine := config.TimeOfDay{Hour: 9}
+	for name, tt := range map[string]struct {
+		now  time.Time
+		last *time.Time
+		want time.Time
+	}{
+		"missed today":     {at(18, 11), new(at(17, 9)), at(18, 11)},
+		"sent today":       {at(18, 11), new(at(18, 9)), at(19, 9)},
+		"not due yet":      {at(18, 7), new(at(17, 9)), at(18, 9)},
+		"yesterday missed": {at(18, 7), new(at(16, 9)), at(18, 9)},
+		"new install":      {at(18, 11), nil, at(19, 9)},
+	} {
+		if got := firstDigest(tt.now, location, nine, tt.last); !got.Equal(tt.want) {
+			t.Errorf("%s: firstDigest() = %v, want %v", name, got, tt.want)
+		}
+	}
+}
+
 // fakeSamples returns a fixed host sample or error.
 type fakeSamples struct {
 	sample *store.HostMinute
@@ -133,5 +157,22 @@ func TestDatabaseWritable(t *testing.T) {
 				t.Errorf("databaseWritable() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// lockFunc is a lock keeper made of a function.
+type lockFunc func() error
+
+func (f lockFunc) KeepLock(context.Context) error { return f() }
+
+func TestCheckLockStopsOnlyForAnotherInstance(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	outage := lockFunc(func() error { return errors.New("connection refused") })
+	if err := checkLock(t.Context(), outage, logger); err != nil {
+		t.Errorf("checkLock() during an outage = %v, want Raedar to keep running", err)
+	}
+	taken := lockFunc(func() error { return fmt.Errorf("take: %w", store.ErrLockTaken) })
+	if err := checkLock(t.Context(), taken, logger); !errors.Is(err, store.ErrLockTaken) {
+		t.Errorf("checkLock() = %v, want ErrLockTaken", err)
 	}
 }

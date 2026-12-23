@@ -272,6 +272,12 @@ func (f *follower) next() (string, filePosition, error) {
 	}
 }
 
+// position returns where the follower is in the file it reads.
+func (f *follower) position() filePosition {
+	return filePosition{Inode: f.inode, Offset: f.offset,
+		Head: crc32.ChecksumIEEE(f.head), HeadLength: int64(len(f.head))}
+}
+
 // readLine reads one complete line from the file being followed.
 func (f *follower) readLine() (string, filePosition, error) {
 	for {
@@ -285,8 +291,7 @@ func (f *follower) readLine() (string, filePosition, error) {
 		case err == nil:
 			text := string(f.pending)
 			f.pending = f.pending[:0]
-			return strings.TrimRight(text, "\r\n"), filePosition{Inode: f.inode, Offset: f.offset,
-				Head: crc32.ChecksumIEEE(f.head), HeadLength: int64(len(f.head))}, nil
+			return strings.TrimRight(text, "\r\n"), f.position(), nil
 		case errors.Is(err, bufio.ErrBufferFull):
 			continue
 		case errors.Is(err, io.EOF):

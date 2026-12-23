@@ -28,6 +28,10 @@ func (s *Server) baselineAPI(w http.ResponseWriter, request *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	if timeRange.To.Sub(timeRange.From) > s.cfg.Retention.Hour {
+		badRequest(w, "the range is longer than the hourly data is kept")
+		return
+	}
 	baselines, err := s.store.Baselines(request.Context())
 	if err != nil {
 		http.Error(w, "cannot read the baselines", http.StatusInternalServerError)
@@ -45,7 +49,7 @@ func (s *Server) baselineAPI(w http.ResponseWriter, request *http.Request) {
 		P95MS     *float64 `json:"p95_ms"`
 		DaysUsed  int      `json:"days_used"`
 	}
-	var entries []entry
+	entries := []entry{}
 	start := timeRange.From.In(s.cfg.Location).Truncate(time.Hour)
 	for at := start; at.Before(timeRange.To); at = at.Add(time.Hour) {
 		hour := at.In(s.cfg.Location).Hour()

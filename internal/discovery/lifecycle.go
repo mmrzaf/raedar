@@ -106,15 +106,23 @@ func (c *classifier) Feed(event docker.Event) []LifecycleEvent {
 	case "oom":
 		c.oom[event.ID] = event.Time
 	case "destroy":
-		delete(c.pending, event.ID)
-		return []LifecycleEvent{{
+		var events []LifecycleEvent
+		// A removal that stops the container kills it first, so a die still
+		// waiting here was a crash.
+		if pending, ok := c.pending[event.ID]; ok {
+			delete(c.pending, event.ID)
+			if crash, ok := c.classifyDie(pending.event); ok {
+				events = append(events, crash)
+			}
+		}
+		return append(events, LifecycleEvent{
 			Kind:        store.EventRemoved,
 			ContainerID: event.ID,
 			Name:        event.Name,
 			ImageRef:    event.Image,
 			Time:        event.Time,
 			Labels:      event.Attributes,
-		}}
+		})
 	}
 	return nil
 }

@@ -62,6 +62,8 @@ func (s *Store) RouteWindows(ctx context.Context, from, to time.Time) ([]RouteWi
 type PathWindowSummary struct {
 	// RouteID is the route.
 	RouteID int64
+	// Method is the request method.
+	Method string
 	// Pattern is the normalized request path.
 	Pattern string
 	// Requests counts the requests.
@@ -72,13 +74,14 @@ type PathWindowSummary struct {
 	Latency Histogram
 }
 
-// PathWindows sums the path windows of every route and pattern over a window.
+// PathWindows sums the path windows of every route, method and pattern over a
+// window.
 func (s *Store) PathWindows(ctx context.Context, from, to time.Time) ([]PathWindowSummary, error) {
 	rows, err := s.pool.Query(ctx, `
-		select route_id, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
+		select route_id, method, pattern, sum(requests), sum(s4xx), sum(s5xx), raedar_hist_sum(latency)
 		from path_window
 		where ts >= $1 and ts < $2
-		group by route_id, pattern`, from, to)
+		group by route_id, method, pattern`, from, to)
 	if err != nil {
 		return nil, fmt.Errorf("read path windows: %w", err)
 	}
@@ -89,7 +92,7 @@ func (s *Store) PathWindows(ctx context.Context, from, to time.Time) ([]PathWind
 			window    PathWindowSummary
 			histogram []int32
 		)
-		if err := rows.Scan(&window.RouteID, &window.Pattern, &window.Requests, &window.S4xx, &window.S5xx, &histogram); err != nil {
+		if err := rows.Scan(&window.RouteID, &window.Method, &window.Pattern, &window.Requests, &window.S4xx, &window.S5xx, &histogram); err != nil {
 			return nil, fmt.Errorf("scan path window: %w", err)
 		}
 		if window.Latency, err = LoadHistogram(histogram); err != nil {
@@ -109,8 +112,8 @@ type SlotSample struct {
 	SlotID int64
 	// TS is when the sample was taken.
 	TS time.Time
-	// CPUMillicores is the CPU usage in millicores.
-	CPUMillicores int
+	// CPUMillicores is the CPU usage in millicores; nil when it is unknown.
+	CPUMillicores *int
 	// MemBytes is the working-set memory.
 	MemBytes int64
 	// MemLimitBytes is the memory limit; nil when there is none.
@@ -187,17 +190,25 @@ func (s *Store) LatestEventByApp(ctx context.Context, kinds ...EventKind) (map[i
 	return latest, nil
 }
 
-// LatestEventTime returns the time of the newest event of one kind, or the
-// zero time when there is none.
-func (s *Store) LatestEventTime(ctx context.Context, kind EventKind) (time.Time, error) {
-	var at *time.Time
-	if err := s.pool.QueryRow(ctx, `select max(ts) from events where kind = $1`, kind).Scan(&at); err != nil {
-		return time.Time{}, fmt.Errorf("read latest %s event: %w", kind, err)
+// LatestEventID returns the ID of the newest stored event of one kind, 0 when
+// there is none.
+func (s *Store) LatestEventID(ctx context.Context, kind EventKind) (int64, error) {
+	var id int64
+	if err := s.pool.QueryRow(ctx, `select coalesce(max(id), 0) from events where kind = $1`, kind).Scan(&id); err != nil {
+		return 0, fmt.Errorf("read latest %s event: %w", kind, err)
 	}
-	if at == nil {
-		return time.Time{}, nil
+	return id, nil
+}
+
+// EventsAfter returns the events of one kind stored after the event with the
+// given ID, in the order they were stored.
+func (s *Store) EventsAfter(ctx context.Context, kind EventKind, id int64) ([]Event, error) {
+	events, err := s.scanEvents(ctx, `select `+eventColumns+`
+		from events where kind = $1 and id > $2 order by id`, kind, id)
+	if err != nil {
+		return nil, fmt.Errorf("read %s events: %w", kind, err)
 	}
-	return at.UTC(), nil
+	return events, nil
 }
 
 // Units returns every recorded unit.
@@ -285,8 +296,8 @@ type SourceState struct {
 	Status string
 	// LastError is the last error message; nil when there is none.
 	LastError *string
-	// UpdatedAt is when the state was written.
-	UpdatedAt time.Time
+	// Since is when the source last started or stopped working.
+	Since time.Time
 }
 
 // SourceStates returns the recorded state of every source.
@@ -299,7 +310,7 @@ func (s *Store) SourceStates(ctx context.Context) ([]SourceState, error) {
 	var states []SourceState
 	for rows.Next() {
 		var state SourceState
-		if err := rows.Scan(&state.Source, &state.Position, &state.Status, &state.LastError, &state.UpdatedAt); err != nil {
+		if err := rows.Scan(&state.Source, &state.Position, &state.Status, &state.LastError, &state.Since); err != nil {
 			return nil, fmt.Errorf("scan source state: %w", err)
 		}
 		states = append(states, state)
@@ -389,4 +400,21 @@ func (s *Store) LatestHostSample(ctx context.Context) (*HostMinute, error) {
 		return nil, fmt.Errorf("read latest host sample: %w", err)
 	}
 	return &sample, nil
+}
+
+// DockerDiskLatest returns the newest Docker disk usage report, or nil when
+// there is none.
+func (s *Store) DockerDiskLatest(ctx context.Context) (*DockerDisk, error) {
+	var usage DockerDisk
+	err := s.pool.QueryRow(ctx, `
+		select ts, images_bytes, images_reclaimable_bytes, build_cache_bytes, volumes_bytes, containers_bytes
+		from docker_disk order by ts desc limit 1`).Scan(&usage.TS, &usage.ImagesBytes,
+		&usage.ImagesReclaimableBytes, &usage.BuildCacheBytes, &usage.VolumesBytes, &usage.ContainersBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read Docker disk usage: %w", err)
+	}
+	return &usage, nil
 }

@@ -2,6 +2,7 @@ package systemd
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -15,7 +16,6 @@ const (
 	managerInterface    = "org.freedesktop.systemd1.Manager"
 	unitInterface       = "org.freedesktop.systemd1.Unit"
 	serviceInterface    = "org.freedesktop.systemd1.Service"
-	timerInterface      = "org.freedesktop.systemd1.Timer"
 	propertiesInterface = "org.freedesktop.DBus.Properties"
 )
 
@@ -33,48 +33,64 @@ type unitStatus struct {
 	JobPath     dbus.ObjectPath
 }
 
-// Bus reads unit state from the system bus.
+// readTimeout bounds one read of every unit.
+const readTimeout = 30 * time.Second
+
+// Bus reads unit state from the system bus. It connects when it is first used
+// and again after the connection was lost, for example because the host's
+// D-Bus restarted. It is not safe for concurrent use.
 type Bus struct {
-	conn  *dbus.Conn
-	units map[string]dbus.ObjectPath
+	socketPath string
+	conn       *dbus.Conn
 }
 
-// connect opens the system bus socket at path.
-// Connect opens the system D-Bus socket at path.
-func Connect(socketPath string) (*Bus, error) {
-	conn, err := dbus.Dial("unix:path=" + socketPath)
+// NewBus returns a reader of the system D-Bus socket at a path.
+func NewBus(socketPath string) *Bus {
+	return &Bus{socketPath: socketPath}
+}
+
+// Connect opens the connection unless it is open.
+func (r *Bus) Connect() error {
+	if r.conn != nil && r.conn.Connected() {
+		return nil
+	}
+	r.Close()
+	conn, err := dbus.Dial("unix:path=" + r.socketPath)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if err := conn.Auth(nil); err != nil {
 		conn.Close()
-		return nil, err
+		return err
 	}
 	if err := conn.Hello(); err != nil {
 		conn.Close()
-		return nil, err
+		return err
 	}
-	return &Bus{conn: conn}, nil
+	r.conn = conn
+	return nil
 }
 
-// Close closes the bus connection.
+// Close closes the connection.
 func (r *Bus) Close() {
 	if r.conn != nil {
 		r.conn.Close()
+		r.conn = nil
 	}
 }
 
 // ListUnits returns the state of every unit, with the result and exit status
-// of failed units and, for timers, of the unit the timer activates.
+// of failed services.
 func (r *Bus) ListUnits(ctx context.Context) ([]Unit, error) {
+	if err := r.Connect(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
 	var listed []unitStatus
 	manager := r.conn.Object(busName, managerPath)
 	if err := manager.CallWithContext(ctx, managerInterface+".ListUnits", 0).Store(&listed); err != nil {
 		return nil, err
-	}
-	r.units = make(map[string]dbus.ObjectPath, len(listed))
-	for _, status := range listed {
-		r.units[status.Name] = status.Path
 	}
 	units := make([]Unit, 0, len(listed))
 	for _, status := range listed {
@@ -84,27 +100,31 @@ func (r *Bus) ListUnits(ctx context.Context) ([]Unit, error) {
 			SubState:    status.SubState,
 		}
 		if status.ActiveState == "failed" {
-			if err := r.addResult(ctx, status.Path, &unit); err != nil {
+			// systemd may unload a unit between the two calls. It stays
+			// listed as it was, without the details.
+			if err := r.addResult(ctx, status.Path, &unit); err != nil && !isUnknownObject(err) {
 				return nil, err
 			}
 		}
 		units = append(units, unit)
 	}
-	for i := range units {
-		if !isTimer(units[i].Name) {
-			continue
-		}
-		activated, err := r.timerUnit(ctx, r.units[units[i].Name])
-		if err != nil {
-			return nil, err
-		}
-		if path, ok := r.units[activated]; ok {
-			if err := r.addResult(ctx, path, &units[i]); err != nil {
-				return nil, err
-			}
-		}
-	}
 	return units, nil
+}
+
+// isUnknownObject reports whether a call failed because its unit is gone.
+func isUnknownObject(err error) bool {
+	var failure dbus.Error
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.Name {
+	case "org.freedesktop.DBus.Error.UnknownObject",
+		"org.freedesktop.DBus.Error.UnknownInterface",
+		"org.freedesktop.DBus.Error.UnknownMethod",
+		"org.freedesktop.systemd1.NoSuchUnit":
+		return true
+	}
+	return false
 }
 
 // addResult reads the result, exit status and state change time of a unit.
@@ -144,23 +164,6 @@ func (r *Bus) addResult(ctx context.Context, path dbus.ObjectPath, unit *Unit) e
 	return nil
 }
 
-// timerUnit returns the unit a timer activates.
-func (r *Bus) timerUnit(ctx context.Context, path dbus.ObjectPath) (string, error) {
-	if path == "" {
-		return "", nil
-	}
-	properties, err := r.properties(ctx, r.conn.Object(busName, path), timerInterface)
-	if err != nil {
-		return "", err
-	}
-	if value, ok := properties["Unit"]; ok {
-		if name, ok := value.Value().(string); ok {
-			return name, nil
-		}
-	}
-	return "", nil
-}
-
 // properties reads every property of one interface.
 func (r *Bus) properties(ctx context.Context, object dbus.BusObject, iface string) (map[string]dbus.Variant, error) {
 	var properties map[string]dbus.Variant
@@ -168,11 +171,6 @@ func (r *Bus) properties(ctx context.Context, object dbus.BusObject, iface strin
 		return nil, err
 	}
 	return properties, nil
-}
-
-// isTimer reports whether a unit name is a timer.
-func isTimer(name string) bool {
-	return strings.HasSuffix(name, ".timer")
 }
 
 // isService reports whether a unit name is a service.

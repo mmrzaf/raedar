@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -135,16 +136,20 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if enabled, err := systemd.Enabled(cfg.Host.Systemd, systemd.BusAvailable()); err != nil {
 		return err
 	} else if enabled {
-		bus, err := systemd.Connect(systemd.BusSocket)
-		if err != nil {
-			if cfg.Host.Systemd == config.SystemdOn {
-				return fmt.Errorf("connect to systemd: %w", err)
-			}
-			logger.Warn("systemd is unavailable", slog.String("error", err.Error()))
-			recordStatus(ctx, st, systemd.SourceName, store.StatusUnavailable, err, logger)
-		} else {
-			defer bus.Close()
-			start(systemd.New(bus, st, logger, clock.System(), cfg.Host.SystemdIgnore, cfg.Host.SystemdCritical).Run)
+		// The bus connects by itself, so in auto mode a host whose D-Bus is not
+		// ready yet only delays the first read.
+		bus := systemd.NewBus(systemd.BusSocket)
+		defer bus.Close()
+		if err := bus.Connect(); err != nil && cfg.Host.Systemd == config.SystemdOn {
+			return fmt.Errorf("connect to systemd: %w", err)
+		}
+		start(systemd.New(bus, st, logger, clock.System(), cfg.Host.SystemdIgnore, cfg.Host.SystemdCritical).Run)
+	} else if err := forgetSystemd(ctx, st); err != nil {
+		return err
+	}
+	if !cfg.Probe.Enabled {
+		if err := st.ForgetSource(ctx, probe.SourceName); err != nil {
+			return err
 		}
 	}
 	notification, err := notify.New(cfg, st, discoverer, logger, clock.System())
@@ -152,6 +157,9 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		return err
 	}
 	if err := notification.FailInterrupted(ctx); err != nil {
+		return err
+	}
+	if err := notification.ForgetUnusedChannels(ctx); err != nil {
 		return err
 	}
 	engine := rules.New(st, discoverer, aggregator, cfg, logger, clock.System(), notification)
@@ -168,6 +176,9 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		Addr:              cfg.Listen,
 		Handler:           webServer.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		// Open log streams end with runCtx. Shutdown would wait for them, and
+		// the final flush would come after the container runtime's patience.
+		BaseContext: func(net.Listener) context.Context { return runCtx },
 	}
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -197,6 +208,9 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 			}, dispatcher)
 		if err != nil {
 			return err
+		}
+		source.Report = func(ctx context.Context, err error) {
+			notification.ReportChannel(ctx, notify.KindTelegram, err)
 		}
 		start(source.Run)
 		// Prune the claimed update ids once an hour. Telegram redelivers
@@ -308,7 +322,11 @@ func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logge
 	nextRetention := nextTimeOfDay(now, cfg.Location, maintenanceHour, 0)
 	var nextDigest time.Time
 	if cfg.Notify.DigestAt != nil {
-		nextDigest = nextTimeOfDay(now, cfg.Location, cfg.Notify.DigestAt.Hour, cfg.Notify.DigestAt.Minute)
+		last, err := st.LastDigestAt(ctx)
+		if err != nil {
+			logger.Error("last digest unknown", slog.String("error", err.Error()))
+		}
+		nextDigest = firstDigest(now, cfg.Location, *cfg.Notify.DigestAt, last)
 	}
 	for {
 		wait := nextRollup.Sub(now)
@@ -387,6 +405,20 @@ func nextRollupTime(now time.Time, location *time.Location) time.Time {
 	return next
 }
 
+// firstDigest returns when the first digest after a start is due: at once when
+// today's was missed while Raedar was down, otherwise at the next digest time.
+// last is the newest digest; without one Raedar is new here and missed nothing.
+func firstDigest(now time.Time, location *time.Location, at config.TimeOfDay, last *time.Time) time.Time {
+	local := now.In(location)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
+	next := nextTimeOfDay(now, location, at.Hour, at.Minute)
+	passedToday := !next.Before(today.AddDate(0, 0, 1))
+	if passedToday && last != nil && last.Before(today) {
+		return now
+	}
+	return next
+}
+
 // nextTimeOfDay returns the next occurrence of a time of day in a location.
 func nextTimeOfDay(now time.Time, location *time.Location, hour, minute int) time.Time {
 	local := now.In(location)
@@ -397,16 +429,32 @@ func nextTimeOfDay(now time.Time, location *time.Location, hour, minute int) tim
 	return next
 }
 
-// recordStatus records an unavailable source at startup.
-func recordStatus(ctx context.Context, st *store.Store, source, status string, cause error, logger *slog.Logger) {
-	if err := st.RecordSourceStatus(ctx, source, status, cause.Error(), clock.System().Now()); err != nil {
-		logger.Warn("record source status", slog.String("source", source), slog.String("error", err.Error()))
+// forgetSystemd removes what the systemd source recorded before it was
+// switched off. Nothing would update it, and a failed unit would stay an open
+// incident.
+func forgetSystemd(ctx context.Context, st *store.Store) error {
+	units, err := st.Units(ctx)
+	if err != nil {
+		return err
 	}
+	names := make([]string, 0, len(units))
+	for _, unit := range units {
+		names = append(names, unit.Name)
+	}
+	if err := st.ForgetUnits(ctx, names); err != nil {
+		return err
+	}
+	return st.ForgetSource(ctx, systemd.SourceName)
+}
+
+// lockKeeper verifies the instance lock and takes it again when it was lost.
+type lockKeeper interface {
+	KeepLock(ctx context.Context) error
 }
 
 // keepLock verifies the instance lock every lockCheckInterval until ctx is
-// done or the lock is lost.
-func keepLock(ctx context.Context, st *store.Store, logger *slog.Logger) error {
+// done or another instance took it.
+func keepLock(ctx context.Context, st lockKeeper, logger *slog.Logger) error {
 	ticker := time.NewTicker(lockCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -414,15 +462,26 @@ func keepLock(ctx context.Context, st *store.Store, logger *slog.Logger) error {
 		case <-ctx.Done():
 			return nil
 		case <-ticker.C:
-			checkCtx, cancel := context.WithTimeout(ctx, lockCheckTimeout)
-			err := st.KeepLock(checkCtx)
-			cancel()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil // stopping
-				}
+			if err := checkLock(ctx, st, logger); err != nil {
 				return err
 			}
 		}
 	}
+}
+
+// checkLock verifies the instance lock once. It fails only when another
+// instance holds the lock. A database that does not answer is an outage that
+// Raedar waits out with its buckets in memory, so it is not a reason to stop.
+func checkLock(ctx context.Context, st lockKeeper, logger *slog.Logger) error {
+	checkCtx, cancel := context.WithTimeout(ctx, lockCheckTimeout)
+	defer cancel()
+	err := st.KeepLock(checkCtx)
+	if err == nil || ctx.Err() != nil {
+		return nil
+	}
+	if errors.Is(err, store.ErrLockTaken) {
+		return err
+	}
+	logger.Warn("instance lock not verified, trying again", slog.String("error", err.Error()))
+	return nil
 }

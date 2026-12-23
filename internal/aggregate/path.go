@@ -1,6 +1,9 @@
 package aggregate
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // The patterns used for 404 responses and for patterns beyond the cap.
 const (
@@ -36,6 +39,20 @@ func NormalizePath(path string) string {
 		segments = append(segments[:pathDepth:pathDepth], truncation)
 	}
 	return "/" + strings.Join(segments, "/")
+}
+
+// storable returns text as PostgreSQL accepts it: valid UTF-8 without NUL, cut
+// to at most limit bytes.
+func storable(text string, limit int) string {
+	text = strings.ReplaceAll(strings.ToValidUTF8(text, "\uFFFD"), "\x00", "\uFFFD")
+	if len(text) <= limit {
+		return text
+	}
+	cut := limit - len(truncation)
+	for !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut] + truncation
 }
 
 // splitPath splits a path into its segments; the leading slash is dropped.

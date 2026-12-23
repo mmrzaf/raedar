@@ -4,8 +4,8 @@
 #   docker build \
 #     --build-arg GO_IMAGE=registry.example.com/library/golang:1.27-alpine \
 #     --build-arg GOPROXY=https://goproxy.example.com,direct \
-#     --build-arg VERSION=1.1.0 \
-#     -t raedar:1.1.0 .
+#     --build-arg VERSION=1.2.0 \
+#     -t raedar:1.2.0 .
 ARG GO_IMAGE=golang:1.27-alpine
 
 FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build

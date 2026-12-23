@@ -1,14 +1,18 @@
 package inbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"html"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -282,21 +286,54 @@ Durations are like 30s, 5m, 2h or 14d.
 `)
 }
 
-// formatStatus renders the status reply as Telegram HTML.
+// maxListed bounds each list of the status reply, so it fits one message.
+const maxListed = 15
+
+// formatStatus renders the status reply as Telegram HTML: the open incidents,
+// worst and oldest first, with the IDs `ack` takes, and the active silences
+// with the IDs `unmute` takes.
 func formatStatus(host string, open map[store.IncidentKey]store.Incident, silences []store.Silence, now time.Time) string {
+	incidents := slices.SortedFunc(maps.Values(open), func(a, b store.Incident) int {
+		if a.Severity != b.Severity {
+			if a.Severity == store.SeverityCritical {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(a.OpenedAt.Compare(b.OpenedAt), cmp.Compare(a.ID, b.ID))
+	})
 	critical := 0
-	warning := 0
-	for _, incident := range open {
+	for _, incident := range incidents {
 		if incident.Severity == store.SeverityCritical {
 			critical++
-		} else {
-			warning++
 		}
 	}
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "%s · %d open (%d critical, %d warning) · %d active silences\n",
-		html.EscapeString(host), len(open), critical, warning, len(silences))
-	for _, silence := range silences {
+	fmt.Fprintf(&sb, "%s · %d open (%d critical, %d warning) · %s\n", html.EscapeString(host), len(incidents),
+		critical, len(incidents)-critical, humanize.Plural(len(silences), "active silence"))
+	if len(incidents) > 0 {
+		sb.WriteString("\nIncidents\n")
+	}
+	for i, incident := range incidents {
+		if i == maxListed {
+			fmt.Fprintf(&sb, "  and %d more\n", len(incidents)-maxListed)
+			break
+		}
+		fmt.Fprintf(&sb, "  %d  %s  %s  (%s", incident.ID, incident.Severity,
+			html.EscapeString(incident.Rule+" on "+incident.Subject), humanize.Duration(now.Sub(incident.OpenedAt)))
+		if incident.Acked() {
+			sb.WriteString(", acked")
+		}
+		sb.WriteString(")\n")
+	}
+	if len(silences) > 0 {
+		sb.WriteString("\nSilences\n")
+	}
+	for i, silence := range silences {
+		if i == maxListed {
+			fmt.Fprintf(&sb, "  and %d more\n", len(silences)-maxListed)
+			break
+		}
 		rule := "any"
 		if silence.Rule != nil {
 			rule = *silence.Rule
@@ -309,9 +346,7 @@ func formatStatus(host string, open map[store.IncidentKey]store.Incident, silenc
 		if silence.AppID != nil && silence.Rule == nil && silence.Subject == nil {
 			scope = fmt.Sprintf("app #%d", *silence.AppID)
 		}
-		remaining := silence.EndsAt.Sub(now).Round(time.Minute)
-		fmt.Fprintf(&sb, "  #%d  %s  %s  (%s left)\n",
-			silence.ID, silence.Kind, scope, remaining)
+		fmt.Fprintf(&sb, "  %d  %s  (%s left)\n", silence.ID, scope, humanize.Duration(silence.EndsAt.Sub(now)))
 	}
 	return sb.String()
 }

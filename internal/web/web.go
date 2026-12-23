@@ -20,6 +20,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/docker"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -202,13 +203,14 @@ func templateFuncs(location *time.Location, clock clock.Clock) template.FuncMap 
 			}
 			return strconv.FormatInt(at.Unix(), 10)
 		},
-		"duration": durationText,
-		"bytes":    bytesText,
-		"count":    countText,
+		"duration": humanize.Duration,
+		"bytes":    humanize.Bytes,
+		"count":    humanize.Count,
 		"cpu":      cpuText,
 		"rate":     rateText,
 		"forecast": forecastText,
-		"plural":   plural,
+		"certleft": certLeft,
+		"plural":   humanize.Plural,
 		"level":    meterLevel,
 		"latency":  latencyText,
 		"percent":  func(part, total int64) string { return percentText(share(part, total)) },

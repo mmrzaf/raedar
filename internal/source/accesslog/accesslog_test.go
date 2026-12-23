@@ -2,6 +2,7 @@ package accesslog
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -112,12 +113,18 @@ type testCounter struct {
 	mu           sync.Mutex
 	measurements []aggregate.Measurement
 	position     []byte
+	// refuse makes Add fail once at this many measurements.
+	refuse int
 }
 
 // Add records one measurement.
 func (c *testCounter) Add(_ context.Context, measurement aggregate.Measurement) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.refuse > 0 && len(c.measurements) == c.refuse {
+		c.refuse = 0
+		return errors.New("not now")
+	}
 	c.measurements = append(c.measurements, measurement)
 	return nil
 }

@@ -74,7 +74,7 @@ A percentile is computed by finding the bucket that contains it and interpolatin
 
 ### Late lines
 
-Traefik can buffer access log lines (`bufferingSize`) and write them in batches. Raedar keeps each minute's bucket open for 5 minutes and adds late lines to the minute they belong to. Lines more than 5 minutes late are added to the oldest open minute and a warning is logged. For timely alerts, set `bufferingSize` to 0 or a small value.
+Traefik can buffer access log lines (`bufferingSize`) and write them in batches. Raedar keeps each minute's bucket open for 5 minutes and adds late lines to the minute they belong to. Later lines still count in the minute they belong to, which is updated in the database; only a line older than minute retention is dropped and counted in a gap event. For timely alerts, set `bufferingSize` to 0 or a small value.
 
 ## Docker
 
@@ -82,12 +82,12 @@ Raedar talks to the Docker Engine API directly over HTTP, through a socket proxy
 
 | Endpoint | Used for | Socket proxy permission |
 |---|---|---|
-| `/_ping`, `/version`, `/info` | connectivity, API version, host CPU count and memory | `PING`, `VERSION`, `INFO` |
+| `/version`, `/info` | API version, host CPU count and memory | `VERSION`, `INFO` |
 | `/containers/json?all=1` | listing containers | `CONTAINERS` |
 | `/containers/{id}/json` | labels, image, state, health, restart policy, networks, ports | `CONTAINERS` |
 | `/containers/{id}/stats?stream=false&one-shot=true` | CPU, memory, network | `CONTAINERS` |
 | `/containers/{id}/logs` | Traefik output in container-output mode; live logs in the UI | `CONTAINERS` |
-| `/events` | container lifecycle | `EVENTS` |
+| `/events` | container lifecycle; after a broken stream, from the last event on | `EVENTS` |
 | `/system/df` | Docker disk usage (optional) | `SYSTEM` |
 
 Container environment variables are part of the inspect response. Raedar discards them immediately; they are never stored, logged or shown.
@@ -103,7 +103,7 @@ Every 60 seconds, for each running container:
 | Memory limit | `memory_stats.limit`; treated as "no limit" when it equals the host's total memory |
 | Network | difference of received and sent bytes summed over all interfaces |
 
-Samples are stored per slot, so a container recreated by a deploy continues the same line on the chart.
+CPU and network are differences between two readings, so they are unknown in a container's first sample and in the first one after Raedar starts; charts have a gap there. Samples are stored per slot, so a container recreated by a deploy continues the same line on the chart.
 
 ### Docker disk usage
 
@@ -130,15 +130,15 @@ When the system D-Bus socket is mounted, Raedar reads systemd state through `org
 
 - `ListUnits` for every unit's load, active and sub state
 - for units in the `failed` state: `Result`, `ExecMainStatus` and the time the unit entered that state
-- for timers: last trigger time, next elapse time, and the unit they activate
+- timers are units like any other; the service a timer starts is listed, and alerts, on its own
 
 Reading unit state over D-Bus needs no privileges, so Raedar runs as an unprivileged user and cannot start, stop or change units. Units matching `RAEDAR_SYSTEMD_IGNORE` are skipped.
 
-A unit entering or leaving the `failed` state is recorded as an event. The host's panel lists the units with their state and last result.
+A unit entering or leaving the `failed` state is recorded as an event. Only units that failed at some time are stored; the host's panel lists them with their state and last result.
 
 ## TLS
 
-For every domain of every TLS route (and every domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. It runs every 6 hours per domain, spread over time, and right after a new domain appears.
+For every domain of every TLS route of a running container (and every domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. It runs every 6 hours per domain, spread over time, and right after a new domain appears. A check that got no certificate is repeated after 2 minutes.
 
 | Status | Meaning |
 |---|---|

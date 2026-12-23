@@ -2,7 +2,6 @@ package web
 
 import (
 	"testing"
-	"time"
 
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -59,23 +58,6 @@ func TestCPUAndRateText(t *testing.T) {
 	}
 }
 
-func TestDurationText(t *testing.T) {
-	tests := map[time.Duration]string{
-		30 * time.Second:               "less than a minute",
-		5 * time.Minute:                "5 min",
-		2*time.Hour + 5*time.Minute:    "2 h 5 min",
-		3 * time.Hour:                  "3 h",
-		26 * time.Hour:                 "1 d 2 h",
-		48 * time.Hour:                 "2 d",
-		27*24*time.Hour + 19*time.Hour: "27 d 19 h",
-	}
-	for duration, want := range tests {
-		if got := durationText(duration); got != want {
-			t.Errorf("durationText(%s) = %q, want %q", duration, got, want)
-		}
-	}
-}
-
 func TestSilenceKindLabel(t *testing.T) {
 	tests := map[store.SilenceKind]string{
 		store.SilenceMaintenanceWindow: "maintenance window",
@@ -90,18 +72,15 @@ func TestSilenceKindLabel(t *testing.T) {
 	}
 }
 
-func TestForecastAndPlural(t *testing.T) {
+func TestForecastAndCertLeft(t *testing.T) {
 	tests := map[float64]string{0.2: "1 day", 1: "1 day", 1.4: "1 day", 2: "2 days", 364: "364 days", 5000: "over a year"}
 	for days, want := range tests {
 		if got := forecastText(days); got != want {
 			t.Errorf("forecastText(%v) = %q, want %q", days, got, want)
 		}
 	}
-	if got := plural(0, "restart"); got != "0 restarts" {
-		t.Errorf("plural(0) = %q", got)
-	}
-	if got := plural(1, "restart"); got != "1 restart" {
-		t.Errorf("plural(1) = %q", got)
+	if got := certLeft(-3); got != "expired" {
+		t.Errorf("certLeft(-3) = %q, want expired", got)
 	}
 }
 

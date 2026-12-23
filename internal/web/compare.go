@@ -291,15 +291,19 @@ func (s *Server) requestTotals(ctx context.Context, routeIDs []int64, window sto
 }
 
 // averageResources averages the combined resource bins over a range; known is
-// false when there are none.
+// false when there are none. Bins without a known CPU do not count for the CPU.
 func averageResources(bins []store.ResourceBin) (cpu float64, memory int64, known bool) {
 	if len(bins) == 0 {
 		return 0, 0, false
 	}
 	var memorySum float64
+	cpuBins := 0
 	for _, entry := range bins {
-		cpu += entry.CPU
+		if entry.CPU != nil {
+			cpu += *entry.CPU
+			cpuBins++
+		}
 		memorySum += entry.Memory
 	}
-	return cpu / float64(len(bins)), int64(memorySum / float64(len(bins))), true
+	return cpu / float64(max(cpuBins, 1)), int64(memorySum / float64(len(bins))), true
 }

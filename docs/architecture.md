@@ -49,7 +49,7 @@ flowchart LR
 | Aggregator | Keeps open per-minute buckets in memory and writes them to PostgreSQL as additive upserts. |
 | Container collector | Samples CPU, memory and network for every running container. |
 | Host collector | Samples CPU, load, memory, swap and filesystem usage of the host, plus Docker's own disk usage. |
-| systemd collector | Reads unit and timer state from systemd over D-Bus. |
+| systemd collector | Reads unit state from systemd over D-Bus. |
 | Active checks | Optional. Sends one HTTP request per eligible route to Traefik and records healthy, unhealthy or unreachable, kept apart from access-log traffic. See [data-sources.md](data-sources.md#active-checks). |
 | TLS checker | Performs a TLS handshake with Traefik for every routed domain and records what certificate is served. |
 | Heartbeat receiver | Accepts heartbeats from other Raedar instances listed as peers. |
@@ -105,7 +105,7 @@ On start, Raedar:
 5. Starts the web server and every source. The first discovery pass runs at once in the background; the sources do not wait for it, and each keeps working when another is unavailable.
 6. Starts rule evaluation after the first complete minute. Incidents that were open before the restart stay open, and resolve normally if their condition is no longer true.
 
-On SIGTERM it stops the sources, flushes open buckets with their positions (waiting up to 10 seconds) and exits. A notification that is being retried at that moment is not sent after the restart.
+On SIGTERM it stops the sources, flushes open buckets with their positions (waiting up to 10 seconds) and exits. Pages wait in the database, so one that was not delivered yet is sent after the restart.
 
 ## Degraded operation
 
@@ -120,7 +120,7 @@ Only PostgreSQL is required. Every other source can be missing or failing, and R
 | Traefik TLS address | No certificate checks. |
 | Docker `SYSTEM` permission | No Docker disk usage breakdown. |
 
-The state of each source (ok, degraded, unavailable, last error) is shown in the UI. A source that fails after having worked opens a `raedar.source` incident.
+The state of each source (ok, degraded, unavailable, last error) is shown in the UI. A source that fails for 5 minutes opens a `raedar.source` incident, and so does a notification channel that cannot be reached.
 
 If PostgreSQL becomes unreachable while running, the aggregator keeps its buckets in memory and retries the write. When 20,000 buckets are waiting, the access log stops reading until the database returns; the lines stay in the file, which Raedar keeps open across rotation, and are read then.
 

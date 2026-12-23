@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/rules"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -52,6 +54,10 @@ type Store interface {
 	// FailPendingDeliveries marks deliveries left pending by an earlier run
 	// as failed.
 	FailPendingDeliveries(ctx context.Context, reason string) (int64, error)
+	// RecordSourceStatus records whether a channel can be reached.
+	RecordSourceStatus(ctx context.Context, source, status, lastError string, at time.Time) error
+	// ForgetSource removes the recorded state of a channel.
+	ForgetSource(ctx context.Context, source string) error
 	// OpenIncidentCount returns the number of currently open incidents.
 	OpenIncidentCount(ctx context.Context) (int, error)
 }
@@ -75,6 +81,8 @@ type Notifier struct {
 	formatter formatter
 	limiters  map[Kind]*limiter
 	gate      *Gate
+	// reach records whether each channel can be reached.
+	reach map[Kind]*sourcestatus.Reporter
 
 	// workMu serializes the planner and the dispatcher. They run from the
 	// rules goroutine and the background loop, and both may send a page.
@@ -147,15 +155,14 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		clock:      clock,
 		channels:   newChannels(cfg, proxied, direct, clock),
 		limiters:   make(map[Kind]*limiter),
+		reach:      make(map[Kind]*sourcestatus.Reporter),
 		lastPageAt: clock.Now(),
 	}
 	notifier.formatter = formatter{
 		host:      cfg.HostName,
 		publicURL: cfg.PublicURL,
 		location:  cfg.Location,
-	}
-	if !cfg.SubjectNames.Empty() {
-		notifier.formatter.names = cfg.SubjectNames.Display
+		names:     cfg.SubjectNames,
 	}
 	notifier.gate = &Gate{
 		Store:          st,
@@ -170,6 +177,7 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		QuietZone:      cfg.Notify.Silent.QuietZone,
 	}
 	for kind := range notifier.channels {
+		notifier.reach[kind] = sourcestatus.New(string(kind), st, clock, logger)
 		limit := cfg.Notify.RateLimit
 		if kind == KindSMS {
 			limit = cfg.Notify.SMSRateLimit
@@ -224,7 +232,6 @@ func (n *Notifier) Run(ctx context.Context) error {
 			n.workMu.Lock()
 			n.deliverDue(ctx)
 			n.workMu.Unlock()
-			n.maybeStandDown(ctx)
 		case <-plan.C:
 			n.workMu.Lock()
 			n.reconcileAll(ctx)
@@ -380,33 +387,43 @@ func (n *Notifier) SendReply(ctx context.Context, chatID int64, text string) err
 	return channel.SendReply(ctx, strconv.FormatInt(chatID, 10), text)
 }
 
-// deployContexts returns the deploy context of the incidents' apps.
+// deployContexts returns, by incident ID, the newest deploy of the incident's
+// own app in the half hour before it opened.
 func (n *Notifier) deployContexts(ctx context.Context, g *group) map[int64]deployContext {
 	deploys := make(map[int64]deployContext)
 	for _, incident := range g.incidents {
-		if incident.AppID == nil || g.kind == "resolved" {
+		if incident.AppID == nil || g.kind == store.DeliveryResolved {
 			continue
 		}
 		events, err := n.store.Events(ctx, store.EventDeploy, incident.OpenedAt.Add(-30*time.Minute), incident.OpenedAt)
-		if err != nil || len(events) == 0 {
+		if err != nil {
+			n.logger.Warn("read deploys for a message", slog.Int64("incident", incident.ID), slog.String("error", err.Error()))
+			continue
+		}
+		events = slices.DeleteFunc(events, func(event store.Event) bool {
+			return event.AppID == nil || *event.AppID != *incident.AppID
+		})
+		if len(events) == 0 {
 			continue
 		}
 		event := events[len(events)-1]
 		payload := struct {
 			Changes []struct {
-				NewImage string `json:"new_image"`
-				Service  string `json:"service"`
+				OldImage   string `json:"old_image"`
+				NewImage   string `json:"new_image"`
+				OldImageID string `json:"old_image_id"`
+				NewImageID string `json:"new_image_id"`
 			} `json:"changes"`
 		}{}
 		if err := json.Unmarshal(event.Data, &payload); err != nil || len(payload.Changes) == 0 {
 			continue
 		}
-		app := n.appName(incident.AppID)
 		first := payload.Changes[0]
-		deploys[*incident.AppID] = deployContext{
-			app:     app,
-			from:    first.Service,
-			to:      first.NewImage,
+		from, to := imageChange(first.OldImage, first.NewImage, first.OldImageID, first.NewImageID)
+		deploys[incident.ID] = deployContext{
+			app:     n.appName(incident.AppID),
+			from:    from,
+			to:      to,
 			minutes: int(incident.OpenedAt.Sub(event.TS).Round(time.Minute) / time.Minute),
 		}
 	}
@@ -418,11 +435,7 @@ func (n *Notifier) appName(id *int64) string {
 	if id == nil || n.model == nil {
 		return ""
 	}
-	model := n.model.Model()
-	if model == nil {
-		return ""
-	}
-	for _, app := range model.Apps {
+	for _, app := range n.model.Model().Apps {
 		if app.ID == *id {
 			return app.Name
 		}

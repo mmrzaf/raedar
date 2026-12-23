@@ -9,6 +9,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/docker"
+	"github.com/mmrzaf/raedar/internal/store"
 )
 
 // discardLogger returns a logger that writes nothing.
@@ -508,5 +509,82 @@ func TestSelfContainer(t *testing.T) {
 				t.Fatalf("selfContainer() = %+v, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// routerContainer returns a Compose container of a project with one TLS router.
+func routerContainer(id, project, state string, created time.Time) docker.ContainerInspect {
+	return docker.ContainerInspect{ID: id, Name: id, State: state, Created: created, Labels: map[string]string{
+		labelComposeProject: project, labelComposeService: "web",
+		"traefik.http.routers.site.rule": "Host(`site.example.com`)",
+		"traefik.http.routers.site.tls":  "true",
+	}}
+}
+
+func TestBuildGivesASharedRouterToTheRunningApp(t *testing.T) {
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	for name, containers := range map[string][]docker.ContainerInspect{
+		"stopped one is newer": {routerContainer("a", "green", "running", base), routerContainer("b", "blue", "exited", base.Add(time.Hour))},
+		"both run":             {routerContainer("b", "green", "running", base.Add(time.Hour)), routerContainer("a", "blue", "running", base)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			model := build(containers, "", "", discardLogger())
+			route := model.Routes["site@docker"]
+			if route == nil || route.App != model.Apps["green"] || !route.Running {
+				t.Fatalf("route = %+v, want it running in green", route)
+			}
+			if model.Apps["green"].Routes["site@docker"] != route || len(model.Apps["blue"].Routes) != 0 {
+				t.Error("the apps' routes do not match the route's app")
+			}
+		})
+	}
+}
+
+func TestTLSDomainsLeaveOutStoppedContainers(t *testing.T) {
+	model := build([]docker.ContainerInspect{routerContainer("a", "shop", "exited", time.Now())}, "", "", discardLogger())
+	model.Routes["site@docker"].ID = 1
+	d := &Discoverer{model: model}
+	if domains := d.TLSDomains(); len(domains) != 0 {
+		t.Errorf("TLSDomains() = %v, want none: Traefik serves no route for a stopped container", domains)
+	}
+}
+
+func TestAccessRoutesFollowTheirApp(t *testing.T) {
+	stale := &App{ID: 4, Name: "shop", Routes: map[string]*Route{}}
+	known := &Route{ID: 9, Name: "web-shop@docker", App: stale, Origin: "accesslog"}
+	inspect := routerContainer("a", "shop", "running", time.Now())
+	delete(inspect.Labels, "traefik.http.routers.site.rule")
+	model := build([]docker.ContainerInspect{inspect}, "", "", discardLogger())
+	model.addAccessRoutes([]*Route{known, {ID: 10, Name: UnroutedRoute, Origin: "accesslog"}})
+	route := model.Routes[known.Name]
+	if route == nil || route == known || route.ID != 9 || route.App != model.Apps["shop"] || route.App.Routes[known.Name] != route {
+		t.Errorf("route = %+v, want a copy in the current app", route)
+	}
+	if unrouted := model.Routes[UnroutedRoute]; unrouted == nil || unrouted.App != nil {
+		t.Errorf("unrouted = %+v, want it without an app", unrouted)
+	}
+}
+
+func TestIncidentName(t *testing.T) {
+	cfg, err := config.Load(func(name string) (string, bool) {
+		value, ok := map[string]string{
+			"RAEDAR_DATABASE_URL":  "postgres://raedar@db/raedar",
+			"RAEDAR_SUBJECT_NAMES": "api@docker=Public API",
+		}[name]
+		return value, ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, incident := range map[string]store.Incident{
+		"shop":             {Rule: "route.errors", Subject: "shop@docker", App: "shop"},
+		"Public API":       {Rule: "route.errors", Subject: "api@docker", App: "shop"},
+		"shop / worker #1": {Rule: "container.crashed", Subject: "shop / worker #1", App: "shop"},
+		"shop.example.com": {Rule: "cert.expiry", Subject: "shop.example.com", App: "shop"},
+		"Unrouted traffic": {Rule: "route.errors", Subject: UnroutedRoute},
+	} {
+		if got := IncidentName(incident, cfg.SubjectNames); got != want {
+			t.Errorf("IncidentName(%s) = %q, want %q", incident.Subject, got, want)
+		}
 	}
 }

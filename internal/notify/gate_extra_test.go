@@ -347,8 +347,17 @@ func TestGateFlapCountsAnnouncedPagesOnly(t *testing.T) {
 		Incident: gateIncident(store.SeverityWarning), Kind: store.DeliveryOpened,
 		Channel: KindTelegram, Now: now,
 	})
+	if got.Action != ActionWait || got.Reason != "flapping" {
+		t.Fatalf("second open = %+v, want it to wait as flapping", got)
+	}
+	// A one-shot event cannot last, so it is dropped.
+	oneShot := gateIncident(store.SeverityWarning)
+	oneShot.OneShot = true
+	got = gate.Evaluate(context.Background(), DecisionInputs{
+		Incident: oneShot, Kind: store.DeliveryOpened, Channel: KindTelegram, Now: now,
+	})
 	if got.Action != ActionDrop || got.Reason != "flapping" {
-		t.Fatalf("second open = %+v, want drop flapping", got)
+		t.Fatalf("one-shot = %+v, want drop flapping", got)
 	}
 	// A critical episode bypasses the budget.
 	got = gate.Evaluate(context.Background(), DecisionInputs{

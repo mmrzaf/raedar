@@ -25,15 +25,15 @@ func TestSampleUpserts(t *testing.T) {
 	}
 	limit := int64(512 << 20)
 	if err := st.InsertSlotMinute(ctx, SlotMinute{
-		SlotID: slotID, TS: base, CPUMillicores: 100, MemBytes: 1000, MemLimitBytes: &limit,
-		NetRxBytes: 10, NetTxBytes: 20, Running: true,
+		SlotID: slotID, TS: base, CPUMillicores: new(100), MemBytes: 1000, MemLimitBytes: &limit,
+		NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true,
 	}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
 	// A second sample of the same minute replaces the first.
 	if err := st.InsertSlotMinute(ctx, SlotMinute{
-		SlotID: slotID, TS: base, CPUMillicores: 250, MemBytes: 2000,
-		NetRxBytes: 30, NetTxBytes: 40, Running: true,
+		SlotID: slotID, TS: base, CPUMillicores: new(250), MemBytes: 2000,
+		NetRxBytes: new(int64(30)), NetTxBytes: new(int64(40)), Running: true,
 	}); err != nil {
 		t.Fatalf("second InsertSlotMinute() error = %v", err)
 	}
@@ -125,12 +125,15 @@ func TestUnitUpserts(t *testing.T) {
 	if state != "active" || result != "" || exitStatus != nil {
 		t.Errorf("unit = %q, %q, %v, want the updated state", state, result, exitStatus)
 	}
-	names, err := st.UnitNames(ctx)
-	if err != nil {
-		t.Fatalf("UnitNames() error = %v", err)
+	if err := st.ForgetUnits(ctx, []string{"backup.service"}); err != nil {
+		t.Fatalf("ForgetUnits() error = %v", err)
 	}
-	if len(names) != 1 || names[0] != "backup.service" {
-		t.Errorf("UnitNames() = %v, want the recorded unit", names)
+	units, err := st.Units(ctx)
+	if err != nil {
+		t.Fatalf("Units() error = %v", err)
+	}
+	if len(units) != 0 {
+		t.Errorf("Units() = %v, want the unit removed", units)
 	}
 }
 

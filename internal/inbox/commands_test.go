@@ -16,6 +16,7 @@ func TestParseRecognisesCommands(t *testing.T) {
 		{"slashed mute", "/mute 2h", "mute"},
 		{"slashed with bot suffix", "/mute@RaedarBot 2h", "mute"},
 		{"plain ack", "ack 12", "ack"},
+		{"capitalized by a phone", "Ack 12", "ack"},
 		{"plain status", "status", "status"},
 		{"plain help", "help", "help"},
 		{"plain unmute", "unmute 4", "unmute"},

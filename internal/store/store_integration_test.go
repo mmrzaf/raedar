@@ -81,12 +81,13 @@ func repeat(n int, value int32) []int32 {
 	return buckets
 }
 
-// terminateBackend closes one backend of the test database.
+// terminateBackend closes one backend of the test database and waits until it
+// is gone, because its advisory locks live as long as it does.
 func terminateBackend(t *testing.T, databaseURL string, pid int) {
 	t.Helper()
 	admin := connect(t, databaseURL)
 	defer admin.Close(context.Background())
-	if _, err := admin.Exec(context.Background(), "select pg_terminate_backend($1)", pid); err != nil {
+	if _, err := admin.Exec(context.Background(), "select pg_terminate_backend($1, 10000)", pid); err != nil {
 		t.Fatalf("terminate backend %d: %v", pid, err)
 	}
 }
@@ -308,6 +309,34 @@ func TestKeepLockReacquiresAfterDisconnect(t *testing.T) {
 	other := newStore(t)
 	if err := other.Lock(ctx); !errors.Is(err, ErrLockTaken) {
 		t.Errorf("other Lock() error = %v, want ErrLockTaken", err)
+	}
+}
+
+func TestKeepLockSurvivesAnOutage(t *testing.T) {
+	lockInstanceTests(t, testdb.URL(t))
+	ctx := context.Background()
+	st := newStore(t)
+	if err := st.Lock(ctx); err != nil {
+		t.Fatalf("Lock() error = %v", err)
+	}
+	// A canceled context fails like a database that does not answer: the
+	// check cannot succeed, and neither can taking the lock again.
+	outage, cancel := context.WithCancel(ctx)
+	cancel()
+	for range 2 {
+		if err := st.KeepLock(outage); err == nil || errors.Is(err, ErrLockTaken) {
+			t.Fatalf("KeepLock() during the outage = %v, want a temporary error", err)
+		}
+	}
+	// The server drops the lost connection, and with it the lock, in its own
+	// time; until then it is still held.
+	deadline := time.Now().Add(10 * time.Second)
+	err := st.KeepLock(ctx)
+	for errors.Is(err, ErrLockTaken) && time.Now().Before(deadline) {
+		err = st.KeepLock(ctx)
+	}
+	if err != nil {
+		t.Fatalf("KeepLock() after the outage = %v, want the lock taken again", err)
 	}
 }
 
@@ -669,5 +698,32 @@ func TestRoutePathStatsSumsAPatternAcrossRoutes(t *testing.T) {
 	notFound := byPattern["(not found)"]
 	if len(stats) != 2 || notFound.Requests != 10 || notFound.S5xx != 1 || notFound.Latency[3] != 10 {
 		t.Errorf("stats = %+v, want (not found) summed across both routes and /cart on its own", stats)
+	}
+}
+
+func TestIncidentsNameTheirApp(t *testing.T) {
+	st := newStore(t)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	appID, err := st.UpsertApp(t.Context(), "shop", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertIncident(t.Context(), Incident{Rule: "route.down", Subject: "shop@docker", AppID: &appID, Severity: SeverityCritical, OpenedAt: time.Now(), Details: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertIncident(t.Context(), Incident{Rule: "host.disk", Subject: "/", Severity: SeverityWarning, OpenedAt: time.Now(), Details: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	open, err := st.OpenIncidents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := open[IncidentKey{"route.down", "shop@docker"}].App; got != "shop" {
+		t.Errorf("app = %q, want shop", got)
+	}
+	if got := open[IncidentKey{"host.disk", "/"}].App; got != "" {
+		t.Errorf("app of a host incident = %q, want none", got)
 	}
 }

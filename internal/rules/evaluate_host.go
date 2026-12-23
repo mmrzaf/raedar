@@ -8,6 +8,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/source/systemd"
 	"github.com/mmrzaf/raedar/internal/source/tlscheck"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -68,18 +69,18 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// diskReading evaluates host.disk or host.inodes for one filesystem. Usage
-// must drop two points below the warning threshold to resolve.
+// diskMargin is how many points usage must drop below a threshold before the
+// incident steps down or resolves, so usage around it does not flap.
+const diskMargin = 2
+
+// diskReading evaluates host.disk or host.inodes for one filesystem.
 func diskReading(rule, subject string, usage float64, cfg *config.Config, open map[store.IncidentKey]store.Incident, summary string) reading {
 	warn := float64(cfg.Rules.DiskWarn)
 	crit := float64(cfg.Rules.DiskCrit)
-	_, isOpen := open[store.IncidentKey{Rule: rule, Subject: subject}]
-	firing := usage >= warn
-	if isOpen {
-		firing = usage >= warn-2
-	}
+	incident, isOpen := open[store.IncidentKey{Rule: rule, Subject: subject}]
+	firing := usage >= warn || isOpen && usage >= warn-diskMargin
 	severity := store.SeverityWarning
-	if usage >= crit {
+	if usage >= crit || isOpen && incident.Severity == store.SeverityCritical && usage >= crit-diskMargin {
 		severity = store.SeverityCritical
 	}
 	return reading{
@@ -198,13 +199,15 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 		// A certificate belongs to a route while that route exists. When the
 		// route disappears, drop its readings so the incident can resolve
 		// instead of lingering until the certificate row is pruned after
-		// seven days. Certificates without a route (RAEDAR_TLS_DOMAINS) are
-		// still checked.
+		// seven days. A certificate without a route belongs to
+		// RAEDAR_TLS_DOMAINS in the same way.
 		if cert.RouteID != nil {
 			info, ok := s.routes[*cert.RouteID]
 			if !ok || e.routeIgnored(info.route.Name) || !slices.Contains(info.route.Domains, cert.Domain) {
 				continue
 			}
+		} else if !slices.Contains(e.cfg.Docker.TLSDomains, cert.Domain) {
+			continue
 		}
 		severity := store.SeverityWarning
 		expiring := false
@@ -240,7 +243,11 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 			summary:      "certificate expiring",
 			details:      details,
 		})
-		invalid := cert.Status == tlscheck.StatusDefault || cert.Status == tlscheck.StatusMismatch
+		// A failed check does not tell whether the certificate is right now, so
+		// an open incident stays open until a check sees the certificate.
+		_, open := s.open[store.IncidentKey{Rule: RuleCertInvalid, Subject: cert.Domain}]
+		invalid := cert.Status == tlscheck.StatusDefault || cert.Status == tlscheck.StatusMismatch ||
+			cert.Status == tlscheck.StatusError && open
 		summary := "certificate does not match the domain"
 		switch cert.Status {
 		case tlscheck.StatusDefault:
@@ -263,8 +270,9 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// peerReadings evaluates peer.silent for every configured peer. A peer that
-// never reported counts as silent since Raedar started.
+// peerReadings evaluates peer.silent for every configured peer. Raedar could
+// not hear a peer before it started, so a new incident needs a silent timeout
+// since then too; one that is already open waits for the next heartbeat.
 func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 	last := make(map[string]time.Time, len(s.peers))
 	for _, peer := range s.peers {
@@ -276,11 +284,13 @@ func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 		if !seen {
 			at = e.startedAt
 		}
+		_, open := s.open[store.IncidentKey{Rule: RulePeerSilent, Subject: name}]
+		listening := now.Sub(e.startedAt) >= e.cfg.Heartbeat.Timeout
 		readings = append(readings, reading{
 			rule:         RulePeerSilent,
 			subject:      name,
 			severity:     store.SeverityCritical,
-			firing:       now.Sub(at) >= e.cfg.Heartbeat.Timeout,
+			firing:       open && !seen || now.Sub(at) >= e.cfg.Heartbeat.Timeout && (open || listening),
 			alerts:       true,
 			resolveAfter: 0,
 			summary:      "peer is silent",
@@ -293,22 +303,27 @@ func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// sourceReadings evaluates raedar.source for every recorded source.
+// sourceReadings evaluates raedar.source for every recorded source and
+// notification channel.
 func (e *Engine) sourceReadings(now time.Time, s *snapshot) []reading {
 	readings := make([]reading, 0, len(s.sources))
 	for _, state := range s.sources {
-		details := map[string]any{"status": state.Status, "since": state.UpdatedAt}
+		details := map[string]any{"status": state.Status, "since": state.Since}
 		if state.LastError != nil {
 			details["error"] = *state.LastError
+		}
+		summary := "source failed"
+		if sourcestatus.IsChannel(state.Source) {
+			summary = "cannot be reached"
 		}
 		readings = append(readings, reading{
 			rule:         RuleSourceFailed,
 			subject:      state.Source,
 			severity:     store.SeverityWarning,
-			firing:       state.Status != store.StatusOK && now.Sub(state.UpdatedAt) >= sourceFailedAfter,
+			firing:       state.Status != store.StatusOK && now.Sub(state.Since) >= sourceFailedAfter,
 			alerts:       true,
 			resolveAfter: 0,
-			summary:      "source failed",
+			summary:      summary,
 			details:      details,
 		})
 	}

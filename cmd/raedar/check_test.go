@@ -5,9 +5,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mmrzaf/raedar/internal/config"
 )
 
 func TestHealthAddress(t *testing.T) {
@@ -146,5 +150,61 @@ func TestParseChannel(t *testing.T) {
 				t.Errorf("parseChannel() = %q, want %q", channel, tt.want)
 			}
 		})
+	}
+}
+
+func TestCheckChannels(t *testing.T) {
+	bot := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bot123:x/getMe" {
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer bot.Close()
+	telegram := config.TelegramConfig{APIURL: bot.URL, Token: "123:x", ChatIDs: []string{"42"}}
+	unreachable := config.TelegramConfig{APIURL: "http://127.0.0.1:1", Token: "123:x", ChatIDs: []string{"42"}}
+	tests := []struct {
+		name   string
+		notify config.NotifyConfig
+		want   []string
+		absent string
+	}{
+		{name: "nothing configured", want: []string{"no channel is configured"}},
+		{name: "defaults", notify: config.NotifyConfig{Telegram: telegram}, want: []string{"the bot answers", "1 configured"}, absent: "warn"},
+		{name: "telegram out of reach", notify: config.NotifyConfig{Telegram: unreachable},
+			want: []string{"warn  telegram", "cannot be reached", "connection refused"}, absent: "123:x"},
+		{name: "routed to a missing channel", notify: config.NotifyConfig{Telegram: telegram, CriticalChannels: []string{"telegram", "sms"}},
+			want: []string{"RAEDAR_NOTIFY_CRITICAL names sms, which is not configured", "1 configured"}},
+		{name: "critical switched off", notify: config.NotifyConfig{Telegram: telegram, CriticalChannels: []string{}},
+			want: []string{"critical incidents reach no channel"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			checkChannels(t.Context(), &config.Config{Notify: tt.notify}, &report{out: &out})
+			for _, want := range tt.want {
+				if !strings.Contains(out.String(), want) {
+					t.Errorf("output = %q, want %q", out.String(), want)
+				}
+			}
+			if tt.absent != "" && strings.Contains(out.String(), tt.absent) {
+				t.Errorf("output = %q, want no %q", out.String(), tt.absent)
+			}
+		})
+	}
+}
+
+func TestCheckAccessLogNeedsAReadableFile(t *testing.T) {
+	directory := t.TempDir()
+	file := filepath.Join(directory, "access.log")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, failed := range map[string]bool{file: false, directory: true, file + ".1": true} {
+		var out bytes.Buffer
+		result := &report{out: &out}
+		checkAccessLog(t.Context(), &config.Config{DatabaseURL: "postgres://127.0.0.1:1/nope", Docker: config.DockerConfig{AccessLogPath: path}}, result)
+		if result.failed != failed {
+			t.Errorf("checkAccessLog(%s) failed = %v, want %v (%s)", path, result.failed, failed, out.String())
+		}
 	}
 }

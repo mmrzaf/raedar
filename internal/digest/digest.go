@@ -3,9 +3,9 @@ package digest
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -13,6 +13,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/clock"
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -50,14 +51,14 @@ func (c *Composer) Text(ctx context.Context) (string, error) {
 	if len(open) > 0 {
 		lines = append(lines, "Open incidents:")
 		for _, incident := range sortedIncidents(open) {
-			lines = append(lines, fmt.Sprintf("  • %s · %s since %s", c.subjectName(incident), incident.Summary,
-				incident.OpenedAt.In(location).Format("15:04")))
+			lines = append(lines, fmt.Sprintf("  • %s · %s since %s", discovery.IncidentName(incident, c.cfg.SubjectNames), incident.Summary,
+				sinceText(incident.OpenedAt.In(location), now)))
 		}
 	}
 	if len(incidents) > 0 {
 		lines = append(lines, "Incidents of the last 24 hours:")
-		for _, entry := range groupIncidents(incidents) {
-			lines = append(lines, fmt.Sprintf("  %s: %d (longest %s)", entry.rule, entry.count, durationText(entry.longest)))
+		for _, entry := range groupIncidents(incidents, now) {
+			lines = append(lines, fmt.Sprintf("  %s: %d (longest %s)", entry.rule, entry.count, humanize.Duration(entry.longest)))
 		}
 	}
 
@@ -76,15 +77,15 @@ func (c *Composer) Text(ctx context.Context) (string, error) {
 		}
 	}
 
-	apps, err := c.store.AppDayStats(ctx, from, now)
+	today, err := c.store.AppDayStats(ctx, from, now)
 	if err != nil {
 		return "", err
 	}
-	today, err := c.store.AppDayStats(ctx, previousFrom, from)
+	yesterday, err := c.store.AppDayStats(ctx, previousFrom, from)
 	if err != nil {
 		return "", err
 	}
-	lines = append(lines, appLines(apps, today)...)
+	lines = append(lines, appLines(today, yesterday)...)
 
 	disks, err := c.store.DiskSamples(ctx, from)
 	if err != nil {
@@ -94,9 +95,10 @@ func (c *Composer) Text(ctx context.Context) (string, error) {
 
 	usage, err := c.store.DockerDiskLatest(ctx)
 	if err != nil {
-		c.logger.Debug("no Docker disk usage in the digest", slog.String("error", err.Error()))
-	} else if usage != nil && usage.ImagesReclaimableBytes > 0 {
-		lines = append(lines, "Docker disk usage:", "  "+bytesText(usage.ImagesReclaimableBytes)+" reclaimable")
+		return "", err
+	}
+	if usage != nil && usage.ImagesReclaimableBytes > 0 {
+		lines = append(lines, "Docker disk usage:", "  "+humanize.Bytes(usage.ImagesReclaimableBytes)+" reclaimable")
 	}
 
 	certs, err := c.store.Certs(ctx)
@@ -121,7 +123,7 @@ func (c *Composer) headline(incidents []store.Incident, open map[store.IncidentK
 	if len(incidents) == 0 {
 		return fmt.Sprintf("No new incidents; %d still open.", len(open))
 	}
-	return fmt.Sprintf("%d incidents in the last 24 hours, %d still open.", len(incidents), len(open))
+	return fmt.Sprintf("%s in the last 24 hours, %d still open.", humanize.Plural(len(incidents), "incident"), len(open))
 }
 
 // incidentGroup is the incidents of one rule.
@@ -132,7 +134,7 @@ type incidentGroup struct {
 }
 
 // groupIncidents groups incidents by rule.
-func groupIncidents(incidents []store.Incident) []incidentGroup {
+func groupIncidents(incidents []store.Incident, now time.Time) []incidentGroup {
 	groups := make(map[string]*incidentGroup)
 	var order []string
 	for _, incident := range incidents {
@@ -143,7 +145,7 @@ func groupIncidents(incidents []store.Incident) []incidentGroup {
 			order = append(order, incident.Rule)
 		}
 		group.count++
-		if length := incidentLength(incident); length > group.longest {
+		if length := incidentLength(incident, now); length > group.longest {
 			group.longest = length
 		}
 	}
@@ -155,10 +157,20 @@ func groupIncidents(incidents []store.Incident) []incidentGroup {
 	return entries
 }
 
-// incidentLength returns how long an incident lasted.
-func incidentLength(incident store.Incident) time.Duration {
+// sinceText returns the time of day an incident opened, with the date once it
+// has been open for a day.
+func sinceText(openedAt, now time.Time) string {
+	if now.Sub(openedAt) >= 24*time.Hour {
+		return openedAt.Format("Mon 02 Jan 15:04")
+	}
+	return openedAt.Format("15:04")
+}
+
+// incidentLength returns how long an incident lasted, up to now while it is
+// open.
+func incidentLength(incident store.Incident, now time.Time) time.Duration {
 	if incident.ResolvedAt == nil {
-		return 0
+		return now.Sub(incident.OpenedAt)
 	}
 	return incident.ResolvedAt.Sub(incident.OpenedAt)
 }
@@ -198,7 +210,7 @@ func appLines(today, yesterday []store.AppDayStats) []string {
 			rate = 100 * float64(item.stats.S5xx) / float64(item.stats.Requests)
 		}
 		lines = append(lines, fmt.Sprintf("  %s: %s requests, %.1f%% errors, p95 %.0f ms",
-			item.stats.Name, countText(item.stats.Requests), rate, item.p95))
+			item.stats.Name, humanize.Count(item.stats.Requests), rate, item.p95))
 	}
 	if len(lines) == 0 {
 		return nil
@@ -227,16 +239,19 @@ func diskLines(disks map[string][]store.DiskMinute, now time.Time) []string {
 		usage := 100 * float64(latest.UsedBytes) / float64(total)
 		line := fmt.Sprintf("  %s: %.0f%% used", name, usage)
 		growth := latest.UsedBytes - first.UsedBytes
-		if growth != 0 {
-			line += fmt.Sprintf(" (%+s in 24 h)", bytesText(abs(growth)))
+		switch {
+		case growth > 0:
+			line += fmt.Sprintf(" (+%s in 24 h)", humanize.Bytes(growth))
+		case growth < 0:
+			line += fmt.Sprintf(" (−%s in 24 h)", humanize.Bytes(-growth))
 		}
 		if growth > 0 {
 			hours := latest.TS.Sub(first.TS).Hours()
 			if hours > 0 {
 				perHour := float64(growth) / hours
-				days := float64(latest.SizeBytes-latest.UsedBytes) / perHour / 24
+				days := float64(latest.AvailBytes) / perHour / 24
 				if days >= 0 && days < 3650 {
-					line += fmt.Sprintf(", full in about %.0f days", days)
+					line += ", full in about " + humanize.Plural(int(math.Round(max(days, 1))), "day")
 				}
 			}
 		}
@@ -263,7 +278,7 @@ func certLines(certs []store.Cert, now time.Time) []string {
 			lines = append(lines, "  "+cert.Domain+": expired")
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("  %s: expires in %d days", cert.Domain, int(days)))
+		lines = append(lines, "  "+cert.Domain+": expires in "+humanize.Plural(int(days), "day"))
 	}
 	if len(lines) == 0 {
 		return nil
@@ -305,26 +320,6 @@ func sortedIncidents(open map[store.IncidentKey]store.Incident) []store.Incident
 	return incidents
 }
 
-// subjectName returns the app name of an incident, the configured
-// display name for its subject, or the subject itself.
-func (c *Composer) subjectName(incident store.Incident) string {
-	var details struct {
-		App string `json:"app"`
-	}
-	if len(incident.Details) > 0 {
-		if err := json.Unmarshal(incident.Details, &details); err != nil {
-			c.logger.Warn("read incident details", "incident", incident.ID, "error", err)
-		}
-	}
-	if details.App != "" {
-		return details.App
-	}
-	if name := c.cfg.SubjectNames.Display(incident.Subject); name != "" && name != incident.Subject {
-		return name
-	}
-	return discovery.DisplaySubject(incident.Subject)
-}
-
 // sortedKeys returns the keys of a map in order.
 func sortedKeys(values map[string]int) []string {
 	keys := make([]string, 0, len(values))
@@ -333,50 +328,4 @@ func sortedKeys(values map[string]int) []string {
 	}
 	sort.Strings(keys)
 	return keys
-}
-
-// durationText returns a compact duration.
-func durationText(d time.Duration) string {
-	if d < time.Minute {
-		return "less than a minute"
-	}
-	minutes := int(d.Round(time.Minute) / time.Minute)
-	if minutes < 60 {
-		return fmt.Sprintf("%d min", minutes)
-	}
-	return fmt.Sprintf("%d h %d min", minutes/60, minutes%60)
-}
-
-// bytesText formats a byte count.
-func bytesText(value int64) string {
-	number := float64(value)
-	if number <= 0 {
-		return "0 B"
-	}
-	units := []string{"B", "KB", "MB", "GB", "TB"}
-	unit := 0
-	for number >= 1024 && unit < len(units)-1 {
-		number /= 1024
-		unit++
-	}
-	if unit == 0 {
-		return fmt.Sprintf("%.0f %s", number, units[unit])
-	}
-	return fmt.Sprintf("%.1f %s", number, units[unit])
-}
-
-// countText formats a request count.
-func countText(value int64) string {
-	if value >= 1000 {
-		return fmt.Sprintf("%.1fk", float64(value)/1000)
-	}
-	return fmt.Sprintf("%d", value)
-}
-
-// abs returns the absolute value.
-func abs(value int64) int64 {
-	if value < 0 {
-		return -value
-	}
-	return value
 }

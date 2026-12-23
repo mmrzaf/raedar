@@ -79,10 +79,14 @@ func (e event) convert() Event {
 }
 
 // Events reads the container event stream and calls handle for every event
-// until the context is done or the daemon closes the stream. A stream that
-// ends without an error returns nil; the caller reconnects.
-func (c *Client) Events(ctx context.Context, handle func(Event)) error {
+// until the context is done or the daemon closes the stream. The daemon first
+// repeats the recent events from since on; the zero time asks for new ones only.
+// A stream that ends without an error returns nil; the caller reconnects.
+func (c *Client) Events(ctx context.Context, since time.Time, handle func(Event)) error {
 	query := url.Values{"filters": {`{"type":["container"]}`}}
+	if !since.IsZero() {
+		query.Set("since", fmt.Sprintf("%d.%09d", since.Unix(), since.Nanosecond()))
+	}
 	resp, err := c.get(ctx, "/events", query, true)
 	if err != nil {
 		return err
@@ -101,6 +105,10 @@ func (c *Client) Events(ctx context.Context, handle func(Event)) error {
 			}
 			return fmt.Errorf("docker: read events: %w", err)
 		}
-		handle(next.convert())
+		// The daemon compares since with the time it handled an event, which can
+		// repeat one; an event handled twice would count as two crashes.
+		if event := next.convert(); !event.Time.Before(since) {
+			handle(event)
+		}
 	}
 }

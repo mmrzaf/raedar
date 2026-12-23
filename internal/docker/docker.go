@@ -88,16 +88,6 @@ type Version struct {
 	APIVersion string `json:"ApiVersion"`
 }
 
-// Ping checks that the daemon answers.
-func (c *Client) Ping(ctx context.Context) error {
-	resp, err := c.get(ctx, "/_ping", nil, false)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return nil
-}
-
 // Version returns the daemon version.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var version Version
@@ -124,10 +114,37 @@ func (c *Client) Info(ctx context.Context) (Info, error) {
 	return info, nil
 }
 
+// StatusError is an answer other than 200 OK.
+type StatusError struct {
+	// Path is the API path without its version.
+	Path string
+	// Code and Status are the HTTP status code and line.
+	Code   int
+	Status string
+	// Message is the daemon's explanation, empty when it gave none.
+	Message string
+}
+
+// Error describes the answer.
+func (e *StatusError) Error() string {
+	text := "docker: GET " + e.Path + ": " + e.Status
+	if e.Message != "" {
+		text += ": " + e.Message
+	}
+	return text
+}
+
+// IsNotFound reports whether err is the daemon's answer that an object does
+// not exist.
+func IsNotFound(err error) bool {
+	var status *StatusError
+	return errors.As(err, &status) && status.Code == http.StatusNotFound
+}
+
 // get performs one GET request. Streams are not read.
 func (c *Client) get(ctx context.Context, path string, query url.Values, stream bool) (*http.Response, error) {
 	requestURL := c.baseURL
-	if path != "/_ping" && path != "/version" {
+	if path != "/version" {
 		requestURL += "/v" + c.apiVersion
 	}
 	requestURL += path
@@ -148,7 +165,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, stream 
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		return nil, fmt.Errorf("docker: GET %s: %s%s", path, resp.Status, errorMessage(resp.Body))
+		return nil, &StatusError{Path: path, Code: resp.StatusCode, Status: resp.Status, Message: errorMessage(resp.Body)}
 	}
 	return resp, nil
 }
@@ -175,10 +192,10 @@ func errorMessage(body io.Reader) string {
 	var response struct {
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(data, &response) != nil || response.Message == "" {
+	if json.Unmarshal(data, &response) != nil {
 		return ""
 	}
-	return ": " + response.Message
+	return response.Message
 }
 
 // parseTime parses a Docker timestamp. The zero time means the daemon

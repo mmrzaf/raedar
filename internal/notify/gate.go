@@ -25,6 +25,10 @@ const (
 	ActionDrop Action = "drop"
 )
 
+// flapPatience is how long an episode over the page budget must stay open to be
+// announced after all.
+const flapPatience = 30 * time.Minute
+
 // Decision is the gate's verdict for one page.
 type Decision struct {
 	Action    Action
@@ -61,7 +65,7 @@ type GateStore interface {
 //  1. acked      the operator already saw this episode
 //  2. silenced   a silence covers the incident
 //  3. held       the quiet window is open and the incident is not critical
-//  4. flap       the subject used its page budget
+//  4. flap       the subject used its page budget, unless this episode lasts
 //  5. cooldown   an opening page for the same (rule, subject) went out recently
 //  6. send
 //
@@ -144,10 +148,12 @@ func (g *Gate) Evaluate(ctx context.Context, inputs DecisionInputs) Decision {
 		}
 	}
 
-	// 4. a subject that has used its announced-page budget is dropped.
-	// Silenced attempts do not count: the budget is about what the operator
-	// saw. Critical incidents bypass it, so a crash loop is never lost
-	// because an earlier warning used the last slot.
+	// 4. a subject that has used its announced-page budget waits until this
+	// episode has lasted flapPatience: a flap resolves before that and its page
+	// is cancelled, but a condition that stays is not a flap. A one-shot event
+	// never lasts, so it is dropped. Silenced attempts do not count: the budget
+	// is about what the operator saw. Critical incidents bypass it, so a crash
+	// loop is never lost because an earlier warning used the last slot.
 	if g.Store != nil && inputs.Kind == store.DeliveryOpened && inputs.Attempts == 0 &&
 		g.FlapWindow > 0 && g.FlapMaxPages > 0 && incident.Severity != store.SeverityCritical {
 		count, _, err := g.Store.Announcements(ctx, incident.Rule, incident.Subject,
@@ -155,7 +161,12 @@ func (g *Gate) Evaluate(ctx context.Context, inputs DecisionInputs) Decision {
 		if err != nil {
 			g.warn("gate: count announcements", err)
 		} else if count >= g.FlapMaxPages {
-			return Decision{Action: ActionDrop, Reason: "flapping"}
+			if incident.OneShot {
+				return Decision{Action: ActionDrop, Reason: "flapping"}
+			}
+			if readyAt := incident.OpenedAt.Add(flapPatience); now.Before(readyAt) {
+				return Decision{Action: ActionWait, ReadyAt: readyAt, Reason: "flapping"}
+			}
 		}
 	}
 

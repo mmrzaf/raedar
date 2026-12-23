@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
 	"github.com/mmrzaf/raedar/internal/source/probe"
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -91,9 +93,10 @@ type containerView struct {
 	Health  string
 	Uptime  time.Duration
 	Crashes int
-	CPU     float64
-	Memory  int64
-	ID      string
+	// CPU is in millicores; nil while it is unknown.
+	CPU    *float64
+	Memory int64
+	ID     string
 }
 
 // rangeView is the selected time range.
@@ -147,7 +150,7 @@ type sourceStateView struct {
 	Status    string
 	LastError string
 	Position  string
-	UpdatedAt time.Time
+	Since     time.Time
 }
 
 // appChartsData gathers the charts view of an app: its charts, containers,
@@ -201,7 +204,9 @@ func (s *Server) appChartsData(request *http.Request, app *discovery.App, timeRa
 			}
 		}
 		if sample, ok := slotSamples[slot.ID]; ok {
-			view.CPU = float64(sample.CPUMillicores)
+			if sample.CPUMillicores != nil {
+				view.CPU = new(float64(*sample.CPUMillicores))
+			}
 			view.Memory = sample.MemBytes
 		}
 		detail.Containers = append(detail.Containers, view)
@@ -251,7 +256,11 @@ func (s *Server) hostChartsData(request *http.Request, timeRange rangeView) (map
 			events = append(events, event)
 		}
 	}
-	return map[string]any{"Host": host, "Units": units, "Certs": certs, "Range": timeRange, "Events": events}, nil
+	sources, err := s.sourceList(request.Context())
+	if err != nil {
+		return nil, fmt.Errorf("read the sources: %w", err)
+	}
+	return map[string]any{"Host": host, "Units": units, "UnitsRead": unitsRead(sources), "Certs": certs, "Range": timeRange, "Events": events}, nil
 }
 
 // aboutPage renders the about page.
@@ -268,7 +277,7 @@ func (s *Server) aboutPage(w http.ResponseWriter, request *http.Request) {
 	}
 	var sources []sourceStateView
 	for _, state := range states {
-		view := sourceStateView{Name: state.Source, Status: state.Status, UpdatedAt: state.UpdatedAt}
+		view := sourceStateView{Name: state.Source, Status: state.Status, Since: state.Since}
 		if state.LastError != nil {
 			view.LastError = *state.LastError
 		}
@@ -288,12 +297,12 @@ func (s *Server) aboutPage(w http.ResponseWriter, request *http.Request) {
 // secrets.
 func (s *Server) notificationView() notifyView {
 	view := notifyView{
-		Warning:  strings.Join(s.cfg.Notify.WarningChannels, ", "),
+		Warning:  channelList(s.cfg.Notify.WarningChannels),
 		Critical: "all configured",
 		Digest:   "disabled",
 	}
 	if s.cfg.Notify.CriticalChannels != nil {
-		view.Critical = strings.Join(s.cfg.Notify.CriticalChannels, ", ")
+		view.Critical = channelList(s.cfg.Notify.CriticalChannels)
 	}
 	if s.cfg.Notify.DigestAt != nil {
 		view.Digest = fmt.Sprintf("%02d:%02d to %s", s.cfg.Notify.DigestAt.Hour,
@@ -326,6 +335,14 @@ func (s *Server) notificationView() notifyView {
 	return view
 }
 
+// channelList names the channels of one kind of message.
+func channelList(channels []string) string {
+	if len(channels) == 0 {
+		return "none"
+	}
+	return strings.Join(channels, ", ")
+}
+
 // rangePresets returns the documented time range presets.
 func rangePresets() []struct{ Name, Value string } {
 	return []struct{ Name, Value string }{
@@ -343,13 +360,10 @@ func (s *Server) rangeFromQuery(request *http.Request) rangeView {
 		return rangeView{From: from, To: to, Preset: "custom"}
 	}
 	preset := query.Get("range")
-	length := 6 * time.Hour
+	var length time.Duration
 	switch preset {
 	case "1h":
 		length = time.Hour
-	case "6h", "":
-		length = 6 * time.Hour
-		preset = "6h"
 	case "24h":
 		length = 24 * time.Hour
 	case "7d":
@@ -358,6 +372,8 @@ func (s *Server) rangeFromQuery(request *http.Request) rangeView {
 		length = 14 * 24 * time.Hour
 	case "90d":
 		length = 90 * 24 * time.Hour
+	default:
+		preset, length = "6h", 6*time.Hour
 	}
 	return rangeView{From: now.Add(-length), To: now, Preset: preset}
 }
@@ -404,7 +420,7 @@ func (s *Server) settings() []setting {
 		if value == "" {
 			return ""
 		}
-		return "••••••"
+		return hidden
 	}
 	settings := []setting{
 		{"RAEDAR_DATABASE_URL", maskURL(cfg.DatabaseURL)},
@@ -422,27 +438,38 @@ func (s *Server) settings() []setting {
 		{"RAEDAR_SMS_HTTP_API_KEY", mask(cfg.Notify.SMS.HTTP.APIKey)},
 		{"RAEDAR_WEBHOOK_SECRET", mask(cfg.Notify.Webhook.Secret)},
 		{"RAEDAR_HEARTBEAT_RECEIVE_TOKEN", mask(cfg.Heartbeat.ReceiveToken)},
-		{"RAEDAR_RETENTION_MINUTE", cfg.Retention.Minute.String()},
-		{"RAEDAR_RETENTION_HOUR", cfg.Retention.Hour.String()},
+		{"RAEDAR_RETENTION_MINUTE", humanize.Duration(cfg.Retention.Minute)},
+		{"RAEDAR_RETENTION_HOUR", humanize.Duration(cfg.Retention.Hour)},
 	}
 	return settings
 }
 
-// maskURL hides the password of a URL.
+// hidden replaces a secret on the About page.
+const hidden = "••••••"
+
+// passwordSetting matches the password settings of a connection string: a
+// query parameter of a URL, or a pair of the keyword form, where the value may
+// be quoted and may escape characters with a backslash.
+var passwordSetting = regexp.MustCompile(`(?i)((?:^|[?&\s])(?:ssl)?password\s*=\s*)(?:'(?:\\.|[^'\\])*'|(?:\\.|[^\s&])+)`)
+
+// maskURL hides the passwords of a URL or of a PostgreSQL connection string in
+// the keyword form.
 func maskURL(value string) string {
-	if value == "" {
-		return ""
+	value = passwordSetting.ReplaceAllString(value, "${1}"+hidden)
+	scheme, rest, found := strings.Cut(value, "://")
+	if !found {
+		return value
 	}
-	if index := strings.Index(value, "://"); index >= 0 {
-		rest := value[index+3:]
-		if at := strings.Index(rest, "@"); at >= 0 {
-			credentials := rest[:at]
-			if colon := strings.Index(credentials, ":"); colon >= 0 {
-				return value[:index+3] + credentials[:colon+1] + "••••••" + rest[at:]
-			}
-		}
+	// The password may contain an @ of its own, so the last one ends it.
+	at := strings.LastIndexByte(rest, '@')
+	if at < 0 {
+		return value
 	}
-	return value
+	user, _, found := strings.Cut(rest[:at], ":")
+	if !found {
+		return value
+	}
+	return scheme + "://" + user + ":" + hidden + rest[at:]
 }
 
 // checkViews returns the active check of every HTTP route of an app, or nil

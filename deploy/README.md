@@ -17,7 +17,7 @@ docker compose up -d
 docker compose exec raedar raedar check
 ```
 
-Add `-f compose.yaml -f compose.host.yaml` to every `docker compose` command to also read host disk usage and systemd (read-only mounts of `/` and the D-Bus socket). Skip it for the smallest install; those sources then show as unavailable in the UI instead of empty.
+Add `-f compose.yaml -f compose.host.yaml` to every `docker compose` command to also read host disk usage and systemd (read-only mounts of `/` and the D-Bus socket). Skip it for the smallest install; the UI then reports the host source as degraded, because it cannot read the disks, and has no units.
 
 ## Access control
 
@@ -29,7 +29,7 @@ Raedar has no login. `compose.yaml` attaches an HTTP basic-auth middleware (`rae
 |---|---|---|---|
 | `socket-proxy` (GET only: containers, events, info, version, system) | discovery, stats, lifecycle, logs | container logs and environment-free inspect data are readable; no writes | `SOCKET_PROXY_SYSTEM=0` drops disk usage |
 | `/` read-only (`compose.host.yaml`) | disk/inode usage, hostname | world-readable host files | leave the file out |
-| D-Bus socket (`compose.host.yaml`) | systemd units/timers | read of unit state | `RAEDAR_SYSTEMD=off` |
+| D-Bus socket (`compose.host.yaml`) | systemd units | read of unit state | `RAEDAR_SYSTEMD=off` |
 
 Container `inspect` output can contain environment variables; Raedar stores only identity, image, state, health and network facts, never environment values.
 

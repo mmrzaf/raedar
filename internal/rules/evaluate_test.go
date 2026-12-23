@@ -80,12 +80,24 @@ func TestRouteSlowIgnoresLongLivedTraffic(t *testing.T) {
 		LongRequest:      10 * time.Second,
 		LongRequestShare: 5,
 	})
-	got := engine.routeSlowReading(s.routes[1], s, time.Millisecond, store.SeverityWarning, false)
+	got := engine.routeSlowReading(s.routes[1], s, time.Millisecond, false)
 	if got.firing {
 		t.Fatal("long-lived route fired route.slow")
 	}
 	if longLived, _ := got.details["long_lived"].(bool); !longLived {
 		t.Errorf("details long_lived = %v, want true", got.details["long_lived"])
+	}
+}
+
+func TestSlowResponsesStayAWarningForCriticalApps(t *testing.T) {
+	route := testRoute(1, "shop@docker", "shop.example.com")
+	route.App = &discovery.App{Name: "shop", Alerts: true, Critical: true}
+	severities := make(map[string]store.Severity)
+	for _, reading := range testEngine(config.RulesConfig{}).routeReadings(time.Now(), testSnapshot(route)) {
+		severities[reading.rule] = reading.severity
+	}
+	if severities[RuleRouteSlow] != store.SeverityWarning || severities[RuleRouteErrors] != store.SeverityCritical {
+		t.Errorf("severities = %v, want slow a warning and errors critical", severities)
 	}
 }
 

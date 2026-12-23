@@ -4,7 +4,6 @@ package rules
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -109,8 +108,12 @@ type Model interface {
 
 // Deltas provides the aggregator's unwritten measurements.
 type Deltas interface {
-	// Deltas returns the unwritten minute buckets at or after from.
-	Deltas(from time.Time) []aggregate.Delta
+	// Deltas returns the unwritten minute buckets at or after from, and the
+	// number of flushes before they were read.
+	Deltas(from time.Time) ([]aggregate.Delta, uint64)
+	// Flushes returns the number of flushes so far. It waits for a flush that
+	// is being written.
+	Flushes() uint64
 }
 
 // Engine evaluates the rules once a minute and maintains incidents.
@@ -129,7 +132,7 @@ type Engine struct {
 	mu        sync.Mutex
 	pending   map[store.IncidentKey]*pending
 	closing   map[store.IncidentKey]time.Time
-	lastCrash time.Time
+	lastCrash int64
 	database  databaseWatch
 }
 
@@ -159,7 +162,7 @@ func New(st *store.Store, model Model, deltas Deltas, cfg *config.Config, logger
 // Load records the newest crash event, so that crashes that happened before
 // Raedar started do not open incidents.
 func (e *Engine) Load(ctx context.Context) error {
-	last, err := e.store.LatestEventTime(ctx, store.EventCrashed)
+	last, err := e.store.LatestEventID(ctx, store.EventCrashed)
 	if err != nil {
 		return err
 	}
@@ -289,7 +292,7 @@ func (e *Engine) resolveVanished(ctx context.Context, now time.Time, snapshot *s
 // incident of an app that is gone too is announced, since it was announced
 // when it opened unless the app asked for silence, which is no longer known.
 func (e *Engine) alertsFor(snapshot *snapshot, incident store.Incident) bool {
-	if incident.AppID == nil || snapshot.model == nil {
+	if incident.AppID == nil {
 		return true
 	}
 	for _, app := range snapshot.model.Apps {
@@ -442,67 +445,73 @@ func (e *Engine) open(ctx context.Context, reading reading, now time.Time) (*sto
 	return &incident, false, nil
 }
 
-// evaluateCrashes records the one-shot incidents of crashes seen since the
-// last evaluation.
+// evaluateCrashes records the one-shot incidents of the crashes stored since
+// the last evaluation. It follows the event IDs: crashes are stored a moment
+// after they happen and not always in that order. A crash counts as seen once
+// its incident is stored, so a failed write is repeated.
 func (e *Engine) evaluateCrashes(ctx context.Context, now time.Time, snapshot *snapshot) ([]Change, error) {
-	crashes, err := e.store.Events(ctx, store.EventCrashed, e.lastCrash, now.Add(time.Second))
+	crashes, err := e.store.EventsAfter(ctx, store.EventCrashed, e.lastCrash)
 	if err != nil {
 		return nil, err
 	}
 	var changes []Change
 	for _, event := range crashes {
-		if !event.TS.After(e.lastCrash) {
-			continue
-		}
-		e.lastCrash = event.TS
-		if event.SlotID == nil {
-			continue
-		}
-		slot, ok := snapshot.slots[*event.SlotID]
-		if !ok {
-			continue
-		}
-		// While a crash loop is open for the slot, single crashes stay quiet.
-		if _, open := snapshot.open[store.IncidentKey{Rule: RuleContainerRestarting, Subject: slot.subject}]; open {
-			continue
-		}
-		payload := struct {
-			ExitCode int  `json:"exit_code"`
-			OOM      bool `json:"oom"`
-		}{}
-		if err := json.Unmarshal(event.Data, &payload); err != nil {
-			return nil, fmt.Errorf("decode crash event %d: %w", event.ID, err)
-		}
-		severity := store.SeverityWarning
-		if slot.critical {
-			severity = store.SeverityCritical
-		}
-		resolvedAt := event.TS
-		incident := store.Incident{
-			Rule:       RuleContainerCrashed,
-			Subject:    slot.subject,
-			AppID:      slot.appID,
-			SlotID:     idOf(slot.slotID),
-			Severity:   severity,
-			OpenedAt:   event.TS,
-			ResolvedAt: &resolvedAt,
-			OneShot:    true,
-			Summary:    "container crashed",
-			Details:    encodeDetails(map[string]any{"exit_code": payload.ExitCode, "oom": payload.OOM}),
-		}
-		id, err := e.store.InsertIncident(ctx, incident)
+		change, err := e.recordCrash(ctx, event, snapshot)
 		if err != nil {
 			return nil, err
 		}
-		incident.ID = id
-		incident.Episode = 1
-		e.logger.Warn("container crashed", slog.String("slot", slot.subject),
-			slog.Int("exit_code", payload.ExitCode), slog.Bool("oom", payload.OOM))
-		if slot.alerts {
-			changes = append(changes, Change{Incident: incident, Kind: ChangeOpened})
+		e.lastCrash = event.ID
+		if change != nil {
+			changes = append(changes, *change)
 		}
 	}
 	return changes, nil
+}
+
+// recordCrash stores the incident of one crash. It returns nil when the crash
+// creates none or its app wants no messages.
+func (e *Engine) recordCrash(ctx context.Context, event store.Event, snapshot *snapshot) (*Change, error) {
+	if event.SlotID == nil {
+		return nil, nil
+	}
+	slot, ok := snapshot.slots[*event.SlotID]
+	if !ok {
+		return nil, nil
+	}
+	// While a crash loop is open for the slot, single crashes stay quiet.
+	if _, open := snapshot.open[store.IncidentKey{Rule: RuleContainerRestarting, Subject: slot.subject}]; open {
+		return nil, nil
+	}
+	crash := decodeCrash(event)
+	severity := store.SeverityWarning
+	if slot.critical {
+		severity = store.SeverityCritical
+	}
+	resolvedAt := event.TS
+	incident := store.Incident{
+		Rule:       RuleContainerCrashed,
+		Subject:    slot.subject,
+		AppID:      slot.appID,
+		SlotID:     idOf(slot.slotID),
+		Severity:   severity,
+		OpenedAt:   event.TS,
+		ResolvedAt: &resolvedAt,
+		OneShot:    true,
+		Summary:    "container crashed",
+		Details:    encodeDetails(map[string]any{"exit_code": crash.ExitCode, "oom": crash.OOM}),
+	}
+	id, err := e.store.InsertIncident(ctx, incident)
+	if err != nil {
+		return nil, err
+	}
+	incident.ID = id
+	incident.Episode = 1
+	e.logger.Warn("container crashed", slog.String("slot", slot.subject),
+		slog.Int("exit_code", crash.ExitCode), slog.Bool("oom", crash.OOM))
+	if !slot.alerts {
+		return nil, nil
+	}
+	return &Change{Incident: incident, Kind: ChangeOpened}, nil
 }
 
 // reading is the outcome of one rule for one subject.

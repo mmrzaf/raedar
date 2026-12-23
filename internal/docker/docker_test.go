@@ -85,8 +85,6 @@ func replay(t *testing.T) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/_ping":
-			w.Write([]byte("OK"))
 		case r.URL.Path == "/version":
 			w.Write(testdata(t, "version.json"))
 		case files[r.URL.Path] != "":
@@ -105,17 +103,6 @@ func TestConnectNegotiatesAPIVersion(t *testing.T) {
 	uris := server.uris()
 	if len(uris) != 1 || uris[0] != "/version" {
 		t.Errorf("requests = %v, want only /version", uris)
-	}
-}
-
-func TestPing(t *testing.T) {
-	client, server := connect(t, replay(t))
-	if err := client.Ping(context.Background()); err != nil {
-		t.Fatalf("Ping() error = %v", err)
-	}
-	uris := server.uris()
-	if uris[len(uris)-1] != "/_ping" {
-		t.Errorf("last request = %q, want /_ping", uris[len(uris)-1])
 	}
 }
 
@@ -367,7 +354,7 @@ func TestEvents(t *testing.T) {
 		w.Write(testdata(t, "events.jsonl"))
 	})
 	var events []Event
-	err := client.Events(context.Background(), func(event Event) {
+	err := client.Events(context.Background(), time.Unix(1725000000, 5), func(event Event) {
 		events = append(events, event)
 	})
 	if err != nil {
@@ -411,8 +398,23 @@ func TestEvents(t *testing.T) {
 		t.Errorf("create event ExitCode = %d, want -1", events[0].ExitCode)
 	}
 	last := server.uris()[len(server.uris())-1]
-	if last != "/v1.46/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D" {
+	if last != "/v1.46/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D&since=1725000000.000000005" {
 		t.Errorf("last request = %q, want the container event filter", last)
+	}
+}
+
+func TestEventsLeavesOutWhatCameBeforeSince(t *testing.T) {
+	client, _ := connect(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			w.Write(testdata(t, "version.json"))
+			return
+		}
+		w.Write(testdata(t, "events.jsonl"))
+	})
+	count := 0
+	err := client.Events(t.Context(), time.Unix(0, 1725000100123456790), func(Event) { count++ })
+	if err != nil || count != 1 {
+		t.Errorf("events = %d, %v, want only the one after since", count, err)
 	}
 }
 
@@ -429,7 +431,7 @@ func TestEventsStopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Events(ctx, func(Event) {})
+		done <- client.Events(ctx, time.Time{}, func(Event) {})
 	}()
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) && err == nil {

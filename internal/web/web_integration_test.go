@@ -96,8 +96,8 @@ func newIntegrationServer(t *testing.T) (*Server, *store.Store, *pgx.Conn, *disc
 	limit := int64(512 << 20)
 	for i := 0; i < 3; i++ {
 		if err := st.InsertSlotMinute(ctx, store.SlotMinute{
-			SlotID: slotID, TS: now.Add(-time.Duration(i) * time.Minute), CPUMillicores: 100 + i*10,
-			MemBytes: 128 << 20, MemLimitBytes: &limit, NetRxBytes: 10, NetTxBytes: 20, Running: true,
+			SlotID: slotID, TS: now.Add(-time.Duration(i) * time.Minute), CPUMillicores: new(100 + i*10),
+			MemBytes: 128 << 20, MemLimitBytes: &limit, NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true,
 		}); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
 		}
@@ -213,10 +213,14 @@ func TestSeriesAPI(t *testing.T) {
 	}
 	var total float64
 	for _, point := range body.Series[0].Points {
-		if point[1] == nil {
-			t.Fatalf("route requests have a gap at %v, want zero", *point[0])
+		// The clock stands at the end of the range, when its last minute is not
+		// written yet; only that one is unknown.
+		if unwritten := int64(*point[0])+body.Bin > to-60; unwritten != (point[1] == nil) {
+			t.Fatalf("route requests at %v = %v, want a value exactly for the written minutes", *point[0], point[1])
 		}
-		total += *point[1]
+		if point[1] != nil {
+			total += *point[1]
+		}
 	}
 	if total != 40 {
 		t.Errorf("route requests total = %v, want the seeded 40 requests", total)
@@ -624,7 +628,7 @@ func addApp(t *testing.T, st *store.Store, model *discovery.Model, name string, 
 	}}}); err != nil {
 		t.Fatalf("FlushBuckets() error = %v", err)
 	}
-	if err := st.InsertSlotMinute(ctx, store.SlotMinute{SlotID: slotID, TS: at, CPUMillicores: 50, MemBytes: 64 << 20, Running: true}); err != nil {
+	if err := st.InsertSlotMinute(ctx, store.SlotMinute{SlotID: slotID, TS: at, CPUMillicores: new(50), MemBytes: 64 << 20, Running: true}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
 	app := &discovery.App{ID: appID, Name: name, Group: "shops", Slots: map[string]*discovery.Slot{}, Routes: map[string]*discovery.Route{}}
@@ -810,5 +814,41 @@ func TestFailedSourceIsListedOnce(t *testing.T) {
 	}
 	if !found {
 		t.Error("the source incident is not listed")
+	}
+}
+
+func TestLogsOfAnUnknownContainer(t *testing.T) {
+	server, _, _, _ := newIntegrationServer(t)
+	if response := get(t, server.Handler(), "/api/logs?container=gone&since=1792330000"); response.Code != http.StatusNotFound {
+		t.Errorf("status = %d, want 404", response.Code)
+	}
+}
+
+func TestMemoryShareNeedsEveryLimit(t *testing.T) {
+	server, st, _, model := newIntegrationServer(t)
+	now := time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC)
+	app := model.Apps["shop"]
+	memory := func() (int64, float64) {
+		t.Helper()
+		overview, err := server.loadOverview(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return overview.Apps[0].MemoryLimit, overview.Apps[0].MemoryUsage
+	}
+	if limit, usage := memory(); limit != 512<<20 || usage != 25 {
+		t.Errorf("memory limit = %d, usage = %v, want 512 MB at 25%%", limit, usage)
+	}
+	slotID, err := st.UpsertSlot(t.Context(), store.Slot{AppID: app.ID, Key: "worker #1", Service: "worker", Replica: 1}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.Slots["worker #1"] = &discovery.Slot{ID: slotID, App: app, Key: "worker #1", Service: "worker", Replica: 1,
+		Container: &discovery.Container{ID: "c2", State: "running", App: app}}
+	if err := st.InsertSlotMinute(t.Context(), store.SlotMinute{SlotID: slotID, TS: now, MemBytes: 4 << 30, Running: true}); err != nil {
+		t.Fatal(err)
+	}
+	if limit, usage := memory(); limit != 0 || usage != 0 {
+		t.Errorf("memory limit = %d, usage = %v, want none once a container has no limit", limit, usage)
 	}
 }
