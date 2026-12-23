@@ -95,9 +95,11 @@ type appView struct {
 	ErrorBaseline     float64   `json:"error_baseline"`
 	P95               latency   `json:"p95"`
 	P95Baseline       float64   `json:"p95_baseline"`
-	CPU               float64   `json:"cpu"`
-	Memory            int64     `json:"memory"`
-	MemoryLimit       int64     `json:"memory_limit"`
+	// CPU is the sum over the containers in millicores; nil while the use of
+	// one of them is unknown.
+	CPU         *float64 `json:"cpu"`
+	Memory      int64    `json:"memory"`
+	MemoryLimit int64    `json:"memory_limit"`
 	// MemoryUsage is the percentage of the limit; 0 without a limit.
 	MemoryUsage float64   `json:"memory_usage"`
 	Running     int       `json:"running"`
@@ -442,7 +444,9 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 		view.ErrorBaseline = mean(errorBaseline)
 		view.P95Baseline = mean(p95Baseline)
 		view.Sparkline = sparkline(hourly[app.ID], sparkFrom)
-		// Containers.
+		// Containers. A sum of limits means nothing once one container has none.
+		unlimited := false
+		cpu, cpuKnown := 0.0, true
 		for _, slot := range app.Slots {
 			view.Total++
 			if slot.Container == nil {
@@ -452,10 +456,16 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 				view.Running++
 			}
 			if sample, ok := slots[slot.ID]; ok {
-				view.CPU += float64(sample.CPUMillicores)
+				if sample.CPUMillicores != nil {
+					cpu += float64(*sample.CPUMillicores)
+				} else {
+					cpuKnown = false
+				}
 				view.Memory += sample.MemBytes
 				if sample.MemLimitBytes != nil {
 					view.MemoryLimit += *sample.MemLimitBytes
+				} else {
+					unlimited = true
 				}
 			}
 		}
@@ -463,6 +473,12 @@ func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[
 			if event.AppID != nil && *event.AppID == app.ID {
 				view.Restarts++
 			}
+		}
+		if cpuKnown {
+			view.CPU = &cpu
+		}
+		if unlimited {
+			view.MemoryLimit = 0
 		}
 		view.MemoryUsage = percentOf(view.Memory, view.MemoryLimit)
 		view.LastDeploy = deploys[app.ID]

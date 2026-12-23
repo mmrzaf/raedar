@@ -149,8 +149,8 @@ func TestCollectComputesDeltas(t *testing.T) {
 		t.Fatalf("first collect error = %v", err)
 	}
 	first := st.sampleAt(t, 7)
-	if first.TS != base || first.CPUMillicores != 0 || first.MemBytes != 150_000_000 {
-		t.Errorf("first sample = %+v, want no CPU delta and a 150 MB working set", first)
+	if first.TS != base || first.CPUMillicores != nil || first.NetRxBytes != nil || first.NetTxBytes != nil || first.MemBytes != 150_000_000 {
+		t.Errorf("first sample = %+v, want CPU and network unknown and a 150 MB working set", first)
 	}
 	if first.MemLimitBytes == nil || *first.MemLimitBytes != 512<<20 {
 		t.Errorf("memory limit = %v, want 512 MiB", first.MemLimitBytes)
@@ -164,11 +164,11 @@ func TestCollectComputesDeltas(t *testing.T) {
 		t.Fatalf("second collect error = %v", err)
 	}
 	second := st.sampleAt(t, 7)
-	if second.CPUMillicores != 100 {
-		t.Errorf("CPU = %d millicores, want 100", second.CPUMillicores)
+	if second.CPUMillicores == nil || *second.CPUMillicores != 100 {
+		t.Errorf("CPU = %v millicores, want 100", second.CPUMillicores)
 	}
-	if second.NetRxBytes != 3000 || second.NetTxBytes != 4000 {
-		t.Errorf("network = %d/%d, want 3000/4000", second.NetRxBytes, second.NetTxBytes)
+	if second.NetRxBytes == nil || *second.NetRxBytes != 3000 || second.NetTxBytes == nil || *second.NetTxBytes != 4000 {
+		t.Errorf("network = %v/%v, want 3000/4000", second.NetRxBytes, second.NetTxBytes)
 	}
 	if status, _ := st.statusOf(); status != "ok" {
 		t.Errorf("status = %q, want ok", status)
@@ -219,8 +219,8 @@ func TestCollectResetsDeltasWhenTheContainerChanges(t *testing.T) {
 	st.mu.Lock()
 	last := st.samples[len(st.samples)-1]
 	st.mu.Unlock()
-	if last.CPUMillicores != 0 || last.NetRxBytes != 0 || last.NetTxBytes != 0 {
-		t.Errorf("recreated container sample = %+v, want zero deltas", last)
+	if last.CPUMillicores != nil || last.NetRxBytes != nil || last.NetTxBytes != nil {
+		t.Errorf("recreated container sample = %+v, want unknown CPU and network", last)
 	}
 }
 
@@ -245,8 +245,8 @@ func TestCollectMarksStoppedSlots(t *testing.T) {
 	st.mu.Lock()
 	last := st.samples[len(st.samples)-1]
 	st.mu.Unlock()
-	if last.SlotID != 5 || last.Running {
-		t.Errorf("stopped sample = %+v, want the slot recorded as not running", last)
+	if last.SlotID != 5 || last.Running || last.CPUMillicores == nil || *last.CPUMillicores != 0 {
+		t.Errorf("stopped sample = %+v, want the slot recorded as not running and using nothing", last)
 	}
 }
 

@@ -86,7 +86,7 @@
 <span class="app-traffic num" data-label="Requests"><span class="spark" data-values="{{range .Sparkline}}{{printf "%.0f" .}},{{end}}" aria-hidden="true"></span>{{rate .RequestsPerMinute}}</span>
 <span class="num app-errors{{if gt .ErrorRate 0.0}} has-errors{{end}}" data-label="5xx">{{printf "%.1f" .ErrorRate}}%{{if gt .ErrorBaseline 0.0}}{{if gt .ErrorRate .ErrorBaseline}} <span class="warn" title="above the usual {{printf "%.1f" .ErrorBaseline}}%">↑</span>{{end}}{{end}}</span>
 <span class="num app-p95" data-label="p95">{{.P95}}{{if and .P95.Known (gt .P95Baseline 0.0)}}{{if gt .P95.MS (mulf .P95Baseline 1.5)}} <span class="warn" title="usual {{latency .P95Baseline}}">↑</span>{{end}}{{end}}</span>
-<span class="num app-cpu" data-label="CPU">{{cpu .CPU}}</span>
+<span class="num app-cpu" data-label="CPU">{{with .CPU}}{{cpu .}}{{else}}<span class="muted" title="Known from the second reading on">—</span>{{end}}</span>
 <span class="num app-mem" data-label="Memory">{{bytes .Memory}}{{if gt .MemoryLimit 0}} <span class="muted" title="of the {{bytes .MemoryLimit}} limit">{{printf "%.0f" .MemoryUsage}}%</span>{{end}}</span>
 <span class="num app-containers" data-label="running">{{.Running}}/{{.Total}}{{if gt .Restarts 0}} <span class="warn" title="{{plural .Restarts "restart"}} in the last 24 h">↻{{.Restarts}}</span>{{end}}</span>
 <span class="app-deploy muted" data-label="Deployed">{{relative .LastDeploy}}</span>

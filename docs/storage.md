@@ -34,7 +34,7 @@ Raedar stores everything in its own PostgreSQL database. Most Docker + Traefik h
 | `disk_hour` | `disk`, `ts` | `size_bytes`, `used_bytes_max`, `avail_bytes_min`, `inodes`, `inodes_used_max` |
 | `docker_disk` | `ts` | `images_bytes`, `images_reclaimable_bytes`, `build_cache_bytes`, `volumes_bytes`, `containers_bytes` |
 
-`route_minute` holds a row only for minutes with at least one request. `ts` is always the start of the minute, hour or window, stored in UTC. Hourly rows start on local hour boundaries of `RAEDAR_TZ`, so in a zone such as `Asia/Tehran` (UTC+03:30) they start at :30 UTC and every hour belongs to exactly one local hour of the day.
+`route_minute` holds a row only for minutes with at least one request. CPU and network are null in a `slot_minute` row that had no earlier reading to compare with, and in a `slot_hour` row made only of such minutes. `ts` is always the start of the minute, hour or window, stored in UTC. Hourly rows start on local hour boundaries of `RAEDAR_TZ`, so in a zone such as `Asia/Tehran` (UTC+03:30) they start at :30 UTC and every hour belongs to exactly one local hour of the day.
 
 ### Active checks
 

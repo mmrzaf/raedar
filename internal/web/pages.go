@@ -91,9 +91,10 @@ type containerView struct {
 	Health  string
 	Uptime  time.Duration
 	Crashes int
-	CPU     float64
-	Memory  int64
-	ID      string
+	// CPU is in millicores; nil while it is unknown.
+	CPU    *float64
+	Memory int64
+	ID     string
 }
 
 // rangeView is the selected time range.
@@ -201,7 +202,9 @@ func (s *Server) appChartsData(request *http.Request, app *discovery.App, timeRa
 			}
 		}
 		if sample, ok := slotSamples[slot.ID]; ok {
-			view.CPU = float64(sample.CPUMillicores)
+			if sample.CPUMillicores != nil {
+				view.CPU = new(float64(*sample.CPUMillicores))
+			}
 			view.Memory = sample.MemBytes
 		}
 		detail.Containers = append(detail.Containers, view)

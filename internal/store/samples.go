@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // SlotMinute is one row of the slot_minute table.
@@ -15,14 +13,15 @@ type SlotMinute struct {
 	// TS is the start of the minute, in UTC.
 	TS time.Time
 	// CPUMillicores is the CPU the container used in the minute, in
-	// millicores.
-	CPUMillicores int
+	// millicores; nil when there was no earlier reading to compare with.
+	CPUMillicores *int
 	// MemBytes is the container's working set memory.
 	MemBytes int64
 	// MemLimitBytes is the container's memory limit; nil when it has none.
 	MemLimitBytes *int64
-	// NetRxBytes and NetTxBytes are the network traffic in the minute.
-	NetRxBytes, NetTxBytes int64
+	// NetRxBytes and NetTxBytes are the network traffic in the minute; nil
+	// like CPUMillicores.
+	NetRxBytes, NetTxBytes *int64
 	// Running reports whether the container was running at the sample.
 	Running bool
 }
@@ -104,17 +103,17 @@ type Cert struct {
 }
 
 // InsertSlotMinute records one container sample, replacing a sample of the
-// same minute.
+// same minute. An unknown CPU or network value leaves the known one in place.
 func (s *Store) InsertSlotMinute(ctx context.Context, sample SlotMinute) error {
 	_, err := s.pool.Exec(ctx, `
 		insert into slot_minute (slot_id, ts, cpu_millicores, mem_bytes, mem_limit_bytes, net_rx_bytes, net_tx_bytes, running)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)
 		on conflict (slot_id, ts) do update set
-			cpu_millicores = excluded.cpu_millicores,
+			cpu_millicores = coalesce(excluded.cpu_millicores, slot_minute.cpu_millicores),
 			mem_bytes = excluded.mem_bytes,
 			mem_limit_bytes = excluded.mem_limit_bytes,
-			net_rx_bytes = excluded.net_rx_bytes,
-			net_tx_bytes = excluded.net_tx_bytes,
+			net_rx_bytes = coalesce(excluded.net_rx_bytes, slot_minute.net_rx_bytes),
+			net_tx_bytes = coalesce(excluded.net_tx_bytes, slot_minute.net_tx_bytes),
 			running = excluded.running`,
 		sample.SlotID, sample.TS, sample.CPUMillicores, sample.MemBytes, sample.MemLimitBytes,
 		sample.NetRxBytes, sample.NetTxBytes, sample.Running)

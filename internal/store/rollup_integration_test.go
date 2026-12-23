@@ -44,12 +44,12 @@ func TestRollup(t *testing.T) {
 		}
 	}
 	limit := int64(512 << 20)
-	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base, CPUMillicores: 100, MemBytes: 1000,
-		MemLimitBytes: &limit, NetRxBytes: 10, NetTxBytes: 20, Running: true}); err != nil {
+	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base, CPUMillicores: new(100), MemBytes: 1000,
+		MemLimitBytes: &limit, NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
-	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base.Add(time.Minute), CPUMillicores: 300,
-		MemBytes: 3000, MemLimitBytes: &limit, NetRxBytes: 30, NetTxBytes: 40, Running: true}); err != nil {
+	if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base.Add(time.Minute), CPUMillicores: new(300),
+		MemBytes: 3000, MemLimitBytes: &limit, NetRxBytes: new(int64(30)), NetTxBytes: new(int64(40)), Running: true}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
 	if err := st.InsertHostMinute(ctx, HostMinute{TS: base, CPUPercent: 10, Load1: 0.5, Load5: 0.4, Load15: 0.3,

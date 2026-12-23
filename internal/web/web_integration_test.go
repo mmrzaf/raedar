@@ -96,8 +96,8 @@ func newIntegrationServer(t *testing.T) (*Server, *store.Store, *pgx.Conn, *disc
 	limit := int64(512 << 20)
 	for i := 0; i < 3; i++ {
 		if err := st.InsertSlotMinute(ctx, store.SlotMinute{
-			SlotID: slotID, TS: now.Add(-time.Duration(i) * time.Minute), CPUMillicores: 100 + i*10,
-			MemBytes: 128 << 20, MemLimitBytes: &limit, NetRxBytes: 10, NetTxBytes: 20, Running: true,
+			SlotID: slotID, TS: now.Add(-time.Duration(i) * time.Minute), CPUMillicores: new(100 + i*10),
+			MemBytes: 128 << 20, MemLimitBytes: &limit, NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true,
 		}); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
 		}
@@ -624,7 +624,7 @@ func addApp(t *testing.T, st *store.Store, model *discovery.Model, name string, 
 	}}}); err != nil {
 		t.Fatalf("FlushBuckets() error = %v", err)
 	}
-	if err := st.InsertSlotMinute(ctx, store.SlotMinute{SlotID: slotID, TS: at, CPUMillicores: 50, MemBytes: 64 << 20, Running: true}); err != nil {
+	if err := st.InsertSlotMinute(ctx, store.SlotMinute{SlotID: slotID, TS: at, CPUMillicores: new(50), MemBytes: 64 << 20, Running: true}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
 	app := &discovery.App{ID: appID, Name: name, Group: "shops", Slots: map[string]*discovery.Slot{}, Routes: map[string]*discovery.Route{}}

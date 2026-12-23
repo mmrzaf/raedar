@@ -25,15 +25,15 @@ func TestSampleUpserts(t *testing.T) {
 	}
 	limit := int64(512 << 20)
 	if err := st.InsertSlotMinute(ctx, SlotMinute{
-		SlotID: slotID, TS: base, CPUMillicores: 100, MemBytes: 1000, MemLimitBytes: &limit,
-		NetRxBytes: 10, NetTxBytes: 20, Running: true,
+		SlotID: slotID, TS: base, CPUMillicores: new(100), MemBytes: 1000, MemLimitBytes: &limit,
+		NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true,
 	}); err != nil {
 		t.Fatalf("InsertSlotMinute() error = %v", err)
 	}
 	// A second sample of the same minute replaces the first.
 	if err := st.InsertSlotMinute(ctx, SlotMinute{
-		SlotID: slotID, TS: base, CPUMillicores: 250, MemBytes: 2000,
-		NetRxBytes: 30, NetTxBytes: 40, Running: true,
+		SlotID: slotID, TS: base, CPUMillicores: new(250), MemBytes: 2000,
+		NetRxBytes: new(int64(30)), NetTxBytes: new(int64(40)), Running: true,
 	}); err != nil {
 		t.Fatalf("second InsertSlotMinute() error = %v", err)
 	}

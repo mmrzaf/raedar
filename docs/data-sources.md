@@ -103,7 +103,7 @@ Every 60 seconds, for each running container:
 | Memory limit | `memory_stats.limit`; treated as "no limit" when it equals the host's total memory |
 | Network | difference of received and sent bytes summed over all interfaces |
 
-Samples are stored per slot, so a container recreated by a deploy continues the same line on the chart.
+CPU and network are differences between two readings, so they are unknown in a container's first sample and in the first one after Raedar starts; charts have a gap there. Samples are stored per slot, so a container recreated by a deploy continues the same line on the chart.
 
 ### Docker disk usage
 

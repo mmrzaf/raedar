@@ -309,7 +309,7 @@ func TestRouteAndSlotSeries(t *testing.T) {
 	}
 	for i, cpu := range []int{100, 300} {
 		if err := st.InsertSlotMinute(ctx, SlotMinute{SlotID: slotID, TS: base.Add(time.Duration(i) * time.Minute),
-			CPUMillicores: cpu, MemBytes: int64(cpu) * 10, NetRxBytes: 10, NetTxBytes: 20, Running: true}); err != nil {
+			CPUMillicores: new(cpu), MemBytes: int64(cpu) * 10, NetRxBytes: new(int64(10)), NetTxBytes: new(int64(20)), Running: true}); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestRouteAndSlotSeries(t *testing.T) {
 	if len(slots) != 1 {
 		t.Fatalf("slot bins = %d, want 1", len(slots))
 	}
-	if slots[0].CPUAvg != 200 || slots[0].CPUMax != 300 || slots[0].NetRx != 20 {
+	if *slots[0].CPUAvg != 200 || *slots[0].CPUMax != 300 || *slots[0].NetRx != 20 {
 		t.Errorf("slot bin = %+v, want the average, maximum and sums", slots[0])
 	}
 }
@@ -383,9 +383,9 @@ func TestResourceSeriesAddsSlotsBeforeAveraging(t *testing.T) {
 	// Minute 0: both run (100+300 mc). Minute 1: only the first has a sample.
 	// Minute 3 has no samples at all and must not produce a bin.
 	for _, sample := range []SlotMinute{
-		{SlotID: slots[0], TS: base, CPUMillicores: 100, MemBytes: 1000, NetRxBytes: 5, Running: true},
-		{SlotID: slots[1], TS: base, CPUMillicores: 300, MemBytes: 3000, NetRxBytes: 7, Running: true},
-		{SlotID: slots[0], TS: base.Add(time.Minute), CPUMillicores: 200, MemBytes: 1000, NetRxBytes: 1, Running: true},
+		{SlotID: slots[0], TS: base, CPUMillicores: new(100), MemBytes: 1000, NetRxBytes: new(int64(5)), Running: true},
+		{SlotID: slots[1], TS: base, CPUMillicores: new(300), MemBytes: 3000, NetRxBytes: new(int64(7)), Running: true},
+		{SlotID: slots[0], TS: base.Add(time.Minute), CPUMillicores: new(200), MemBytes: 1000, NetRxBytes: new(int64(1)), Running: true},
 	} {
 		if err := st.InsertSlotMinute(ctx, sample); err != nil {
 			t.Fatalf("InsertSlotMinute() error = %v", err)
@@ -401,7 +401,7 @@ func TestResourceSeriesAddsSlotsBeforeAveraging(t *testing.T) {
 	got := bins[0]
 	// CPU sums are 400 and 200, so the bin averages 300; a mean over slots
 	// would report 200.
-	if got.CPU != 300 || got.Memory != 2500 || got.NetRx != 13 || got.Running != 1.5 || !got.HasRunning {
+	if *got.CPU != 300 || got.Memory != 2500 || *got.NetRx != 13 || got.Running != 1.5 || !got.HasRunning {
 		t.Errorf("bin = %+v, want cpu 300, memory 2500, rx 13, running 1.5", got)
 	}
 }

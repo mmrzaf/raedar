@@ -126,7 +126,9 @@ func (s *Source) collect(ctx context.Context) error {
 	return nil
 }
 
-// collectContainer records one container's sample.
+// collectContainer records one container's sample. CPU and network are
+// differences between two readings of the same counters, so they stay unknown in
+// a container's first sample and when its counters started again.
 func (s *Source) collectContainer(ctx context.Context, container discovery.RunningContainer, now time.Time) error {
 	stats, err := s.docker.Stats(ctx, container.ID)
 	if err != nil {
@@ -138,20 +140,18 @@ func (s *Source) collectContainer(ctx context.Context, container discovery.Runni
 	}
 	previous := s.samples[container.SlotID]
 	var (
-		cpu    int
-		rx, tx int64
+		cpu    *int
+		rx, tx *int64
 	)
 	if previous != nil && previous.containerID == container.ID {
-		if elapsed := at.Sub(previous.at); elapsed > 0 {
-			if delta := stats.CPUTotalUsage - previous.cpu; stats.CPUTotalUsage >= previous.cpu {
-				cpu = int(float64(delta) * 1000 / float64(elapsed))
-			}
+		if elapsed := at.Sub(previous.at); elapsed > 0 && stats.CPUTotalUsage >= previous.cpu {
+			cpu = new(int(float64(stats.CPUTotalUsage-previous.cpu) * 1000 / float64(elapsed)))
 		}
 		if stats.NetworkRxBytes >= previous.rx {
-			rx = int64(stats.NetworkRxBytes - previous.rx)
+			rx = new(int64(stats.NetworkRxBytes - previous.rx))
 		}
 		if stats.NetworkTxBytes >= previous.tx {
-			tx = int64(stats.NetworkTxBytes - previous.tx)
+			tx = new(int64(stats.NetworkTxBytes - previous.tx))
 		}
 	}
 	s.samples[container.SlotID] = &sample{
@@ -181,9 +181,12 @@ func (s *Source) recordStopped(ctx context.Context, running map[int64]bool, now 
 		}
 		delete(s.samples, slotID)
 		if err := s.store.InsertSlotMinute(ctx, store.SlotMinute{
-			SlotID:  slotID,
-			TS:      now.Truncate(time.Minute),
-			Running: false,
+			SlotID:        slotID,
+			TS:            now.Truncate(time.Minute),
+			CPUMillicores: new(0),
+			NetRxBytes:    new(int64(0)),
+			NetTxBytes:    new(int64(0)),
+			Running:       false,
 		}); err != nil {
 			s.logger.Warn("record stopped slot", slog.Int64("slot", slotID), slog.String("error", err.Error()))
 		}

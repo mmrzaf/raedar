@@ -109,8 +109,8 @@ type SlotSample struct {
 	SlotID int64
 	// TS is when the sample was taken.
 	TS time.Time
-	// CPUMillicores is the CPU usage in millicores.
-	CPUMillicores int
+	// CPUMillicores is the CPU usage in millicores; nil when it is unknown.
+	CPUMillicores *int
 	// MemBytes is the working-set memory.
 	MemBytes int64
 	// MemLimitBytes is the memory limit; nil when there is none.

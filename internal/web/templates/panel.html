@@ -87,7 +87,7 @@
       <td>{{if .State}}<span class="badge badge-{{if eq .State "running"}}ok{{else}}warning{{end}}">{{.State}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td>{{if .Health}}<span class="badge badge-{{if eq .Health "healthy"}}ok{{else if eq .Health "unhealthy"}}critical{{else}}warning{{end}}">{{.Health}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
       <td data-sort="{{if .Uptime}}{{.Uptime.Seconds}}{{end}}">{{if .Uptime}}{{duration .Uptime}}{{else}}<span class="muted">—</span>{{end}}</td><td class="num">{{.Crashes}}</td>
-      <td class="num" data-sort="{{.CPU}}">{{cpu .CPU}}</td><td class="num" data-sort="{{.Memory}}">{{bytes .Memory}}</td>
+      <td class="num" data-sort="{{with .CPU}}{{.}}{{end}}">{{with .CPU}}{{cpu .}}{{else}}<span class="muted" title="Known from the second reading on">—</span>{{end}}</td><td class="num" data-sort="{{.Memory}}">{{bytes .Memory}}</td>
     </tr>{{end}}</tbody>
   </table></div>
   {{else}}<div class="card-pad empty">No containers for this app yet.</div>{{end}}
