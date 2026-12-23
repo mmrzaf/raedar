@@ -7,6 +7,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/aggregate"
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/store"
@@ -196,19 +197,15 @@ func (s *snapshot) fillModel() {
 func (e *Engine) window(ctx context.Context, now time.Time, length time.Duration) (map[int64]*store.RouteWindow, error) {
 	end := now.Truncate(time.Minute)
 	start := end.Add(-length)
-	rows, err := e.store.RouteWindows(ctx, start, end)
+	rows, deltas, err := e.routeWindows(ctx, start, end)
 	if err != nil {
 		return nil, err
 	}
 	merged := make(map[int64]*store.RouteWindow, len(rows))
 	for _, row := range rows {
-		row := row
 		merged[row.RouteID] = &row
 	}
-	if e.deltas == nil {
-		return merged, nil
-	}
-	for _, delta := range e.deltas.Deltas(start) {
+	for _, delta := range deltas {
 		if delta.TS.Before(start) || !delta.TS.Before(end) {
 			continue
 		}
@@ -230,13 +227,34 @@ func (e *Engine) window(ctx context.Context, now time.Time, length time.Duration
 	return merged, nil
 }
 
+// routeWindows returns the stored rows of a window and the unwritten buckets
+// that belong on top of them. The aggregator writes at the same second as the
+// rules run. A flush between the two reads would count its minutes twice or
+// not at all, so the reads are repeated until no flush came between them.
+func (e *Engine) routeWindows(ctx context.Context, start, end time.Time) ([]store.RouteWindow, []aggregate.Delta, error) {
+	if e.deltas == nil {
+		rows, err := e.store.RouteWindows(ctx, start, end)
+		return rows, nil, err
+	}
+	for {
+		deltas, flushes := e.deltas.Deltas(start)
+		rows, err := e.store.RouteWindows(ctx, start, end)
+		if err != nil {
+			return nil, nil, err
+		}
+		if e.deltas.Flushes() == flushes {
+			return rows, deltas, nil
+		}
+	}
+}
+
 // topByErrors returns the path with the most 5xx responses per route.
 func topByErrors(windows []store.PathWindowSummary) map[int64]pathTop {
 	top := make(map[int64]pathTop)
 	for _, window := range windows {
 		current, ok := top[window.RouteID]
 		if !ok || window.S5xx > current.s5xx {
-			top[window.RouteID] = pathTop{pattern: window.Pattern, requests: window.Requests, s5xx: window.S5xx}
+			top[window.RouteID] = pathTop{path: window.Method + " " + window.Pattern, requests: window.Requests, s5xx: window.S5xx}
 		}
 	}
 	return top

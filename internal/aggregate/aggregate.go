@@ -16,6 +16,8 @@ import (
 const (
 	// flushDelay is how long after a minute boundary the buckets are written.
 	flushDelay = 15 * time.Second
+	// flushTime is how long writing the buckets may take.
+	flushTime = 5 * time.Second
 	// lateWindow is how long a bucket stays in memory after it ends, measured
 	// against the newest line read, so lines that arrive slightly out of
 	// order join the bucket before it is written for good.
@@ -363,6 +365,13 @@ func (a *Aggregator) Run(ctx context.Context) error {
 	}
 }
 
+// WrittenUntil returns the end of the last minute whose requests are in the
+// database at the given time. No rows after it means not written yet, not that
+// there were no requests.
+func WrittenUntil(now time.Time) time.Time {
+	return now.Add(-flushDelay - flushTime).Truncate(time.Minute)
+}
+
 // nextFlushDelay returns how long to wait for the next flush.
 func (a *Aggregator) nextFlushDelay() time.Duration {
 	now := a.clock.Now()
@@ -514,8 +523,18 @@ type Delta struct {
 	Latency store.Histogram
 }
 
-// Deltas returns the unwritten minute buckets at or after from.
-func (a *Aggregator) Deltas(from time.Time) []Delta {
+// Flushes returns the number of successful flushes. It waits for a flush that
+// is being written.
+func (a *Aggregator) Flushes() uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.flushes
+}
+
+// Deltas returns the unwritten minute buckets at or after from, and the number
+// of flushes before them. Rows read from the database add up with the buckets
+// as long as Flushes still returns that number.
+func (a *Aggregator) Deltas(from time.Time) ([]Delta, uint64) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var deltas []Delta
@@ -543,5 +562,5 @@ func (a *Aggregator) Deltas(from time.Time) []Delta {
 		}
 		return deltas[i].TS.Before(deltas[j].TS)
 	})
-	return deltas
+	return deltas, a.flushes
 }

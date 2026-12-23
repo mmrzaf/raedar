@@ -433,3 +433,16 @@ func TestNextFlushDelay(t *testing.T) {
 		})
 	}
 }
+
+func TestWrittenUntilLeavesOutTheMinuteInProgress(t *testing.T) {
+	for offset, want := range map[time.Duration]time.Duration{
+		10 * time.Second: -time.Minute, // the last full minute is not flushed yet
+		17 * time.Second: -time.Minute, // it is being written
+		20 * time.Second: 0,
+		59 * time.Second: 0,
+	} {
+		if got := WrittenUntil(testBase.Add(offset)); !got.Equal(testBase.Add(want)) {
+			t.Errorf("WrittenUntil(%v past the minute) = %v, want %v", offset, got, testBase.Add(want))
+		}
+	}
+}

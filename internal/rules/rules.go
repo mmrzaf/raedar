@@ -109,8 +109,12 @@ type Model interface {
 
 // Deltas provides the aggregator's unwritten measurements.
 type Deltas interface {
-	// Deltas returns the unwritten minute buckets at or after from.
-	Deltas(from time.Time) []aggregate.Delta
+	// Deltas returns the unwritten minute buckets at or after from, and the
+	// number of flushes before they were read.
+	Deltas(from time.Time) ([]aggregate.Delta, uint64)
+	// Flushes returns the number of flushes so far. It waits for a flush that
+	// is being written.
+	Flushes() uint64
 }
 
 // Engine evaluates the rules once a minute and maintains incidents.
