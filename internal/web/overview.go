@@ -330,12 +330,12 @@ func summarize(incidents []incidentView, apps []appView, down []sourceView) summ
 		return summaryView{State: healthWarning, Title: attention[0] + " needs attention",
 			Detail: "a container is stopped or unhealthy · " + detail}
 	case len(attention) > 1:
-		return summaryView{State: healthWarning, Title: plural(len(attention), "app") + " need attention: " + strings.Join(attention, ", "),
+		return summaryView{State: healthWarning, Title: humanize.Plural(len(attention), "app") + " need attention: " + strings.Join(attention, ", "),
 			Detail: "containers are stopped or unhealthy · " + detail}
 	case len(down) == 1:
 		return summaryView{State: healthWarning, Title: down[0].Label + " " + down[0].Status, Detail: detail}
 	case len(down) > 1:
-		return summaryView{State: healthWarning, Title: plural(len(down), "source") + " need attention", Detail: detail}
+		return summaryView{State: healthWarning, Title: humanize.Plural(len(down), "source") + " need attention", Detail: detail}
 	}
 	return summaryView{State: healthOK, Title: "All systems normal", Detail: detail}
 }
