@@ -232,7 +232,6 @@ func (n *Notifier) Run(ctx context.Context) error {
 			n.workMu.Lock()
 			n.deliverDue(ctx)
 			n.workMu.Unlock()
-			n.maybeStandDown(ctx)
 		case <-plan.C:
 			n.workMu.Lock()
 			n.reconcileAll(ctx)
