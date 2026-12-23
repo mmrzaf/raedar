@@ -421,6 +421,19 @@ func (s *Store) RecentEvent(ctx context.Context, appID int64, kind EventKind, si
 	return &event, nil
 }
 
+// HasSlotEvent reports whether an event of one kind is recorded for a slot at
+// exactly this time.
+func (s *Store) HasSlotEvent(ctx context.Context, slotID int64, kind EventKind, at time.Time) (bool, error) {
+	var found bool
+	err := s.pool.QueryRow(ctx, `
+		select exists (select from events where slot_id = $1 and kind = $2 and ts = date_trunc('microseconds', $3::timestamptz))`,
+		slotID, kind, at).Scan(&found)
+	if err != nil {
+		return false, fmt.Errorf("look for a %s event: %w", kind, err)
+	}
+	return found, nil
+}
+
 // stepKinds are the container lifecycle events that a deploy causes.
 var stepKinds = []string{string(EventStopped), string(EventRemoved), string(EventStarted), string(EventHealth)}
 

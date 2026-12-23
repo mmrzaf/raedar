@@ -354,7 +354,7 @@ func TestEvents(t *testing.T) {
 		w.Write(testdata(t, "events.jsonl"))
 	})
 	var events []Event
-	err := client.Events(context.Background(), func(event Event) {
+	err := client.Events(context.Background(), time.Unix(1725000000, 5), func(event Event) {
 		events = append(events, event)
 	})
 	if err != nil {
@@ -398,8 +398,23 @@ func TestEvents(t *testing.T) {
 		t.Errorf("create event ExitCode = %d, want -1", events[0].ExitCode)
 	}
 	last := server.uris()[len(server.uris())-1]
-	if last != "/v1.46/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D" {
+	if last != "/v1.46/events?filters=%7B%22type%22%3A%5B%22container%22%5D%7D&since=1725000000.000000005" {
 		t.Errorf("last request = %q, want the container event filter", last)
+	}
+}
+
+func TestEventsLeavesOutWhatCameBeforeSince(t *testing.T) {
+	client, _ := connect(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			w.Write(testdata(t, "version.json"))
+			return
+		}
+		w.Write(testdata(t, "events.jsonl"))
+	})
+	count := 0
+	err := client.Events(t.Context(), time.Unix(0, 1725000100123456790), func(Event) { count++ })
+	if err != nil || count != 1 {
+		t.Errorf("events = %d, %v, want only the one after since", count, err)
 	}
 }
 
@@ -416,7 +431,7 @@ func TestEventsStopsOnContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- client.Events(ctx, func(Event) {})
+		done <- client.Events(ctx, time.Time{}, func(Event) {})
 	}()
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) && err == nil {

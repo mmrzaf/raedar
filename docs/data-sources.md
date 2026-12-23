@@ -82,12 +82,12 @@ Raedar talks to the Docker Engine API directly over HTTP, through a socket proxy
 
 | Endpoint | Used for | Socket proxy permission |
 |---|---|---|
-| `/_ping`, `/version`, `/info` | connectivity, API version, host CPU count and memory | `PING`, `VERSION`, `INFO` |
+| `/version`, `/info` | API version, host CPU count and memory | `VERSION`, `INFO` |
 | `/containers/json?all=1` | listing containers | `CONTAINERS` |
 | `/containers/{id}/json` | labels, image, state, health, restart policy, networks, ports | `CONTAINERS` |
 | `/containers/{id}/stats?stream=false&one-shot=true` | CPU, memory, network | `CONTAINERS` |
 | `/containers/{id}/logs` | Traefik output in container-output mode; live logs in the UI | `CONTAINERS` |
-| `/events` | container lifecycle | `EVENTS` |
+| `/events` | container lifecycle; after a broken stream, from the last event on | `EVENTS` |
 | `/system/df` | Docker disk usage (optional) | `SYSTEM` |
 
 Container environment variables are part of the inspect response. Raedar discards them immediately; they are never stored, logged or shown.

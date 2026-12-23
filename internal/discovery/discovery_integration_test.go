@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/mmrzaf/raedar/internal/clock"
+	"github.com/mmrzaf/raedar/internal/docker"
 	"github.com/mmrzaf/raedar/internal/store"
 	"github.com/mmrzaf/raedar/internal/testdb"
 )
@@ -151,6 +153,10 @@ type fakeDocker struct {
 	mu         sync.Mutex
 	containers []testContainer
 	fail       bool
+	// broken is the container the daemon fails to describe.
+	broken string
+	// since are the times the event streams were asked to start from.
+	since []string
 }
 
 // newFakeDocker starts the stand-in.
@@ -196,14 +202,15 @@ func (f *fakeDocker) pushEvent(action string, container testContainer, exitCode 
 	if exitCode >= 0 {
 		attributes["exitCode"] = fmt.Sprint(exitCode)
 	}
+	now := time.Now()
 	event := map[string]any{
 		"status": action,
 		"id":     container.ID,
 		"from":   container.Image,
 		"Type":   "container",
 		"Action": action,
-		"time":   time.Now().Unix(),
-		"Actor":  map[string]any{"ID": container.ID, "Attributes": attributes},
+		"time":   now.Unix(), "timeNano": now.UnixNano(),
+		"Actor": map[string]any{"ID": container.ID, "Attributes": attributes},
 	}
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -235,7 +242,7 @@ func (f *fakeDocker) handleInspect(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1.46/containers/"), "/json")
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.fail {
+	if f.fail || f.broken == id {
 		w.WriteHeader(http.StatusInternalServerError)
 		w.Write([]byte(`{"message":"cannot inspect containers"}`))
 		return
@@ -250,18 +257,24 @@ func (f *fakeDocker) handleInspect(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"message":"No such container"}`))
 }
 
-// handleEvents streams container events.
+// handleEvents streams container events until an empty one ends the stream.
 func (f *fakeDocker) handleEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming is not supported", http.StatusInternalServerError)
 		return
 	}
+	f.mu.Lock()
+	f.since = append(f.since, r.URL.Query().Get("since"))
+	f.mu.Unlock()
 	w.WriteHeader(http.StatusOK)
 	flusher.Flush()
 	for {
 		select {
 		case event := <-f.events:
+			if len(event) == 0 {
+				return
+			}
 			w.Write(event)
 			flusher.Flush()
 		case <-r.Context().Done():
@@ -790,5 +803,129 @@ func TestLoadRestoresTheRoutesOfEachApp(t *testing.T) {
 	}
 	if route := restarted.Model().Routes["shop-api@docker"]; route == nil || route.App != app || route.ID == 0 {
 		t.Errorf("route = %+v, want it attached to its app with its row ID", route)
+	}
+}
+
+func TestTLSDomainsAcrossARestartAndARecreate(t *testing.T) {
+	fake := newFakeDocker(t)
+	st, _, _ := testSchema(t)
+	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	image := "sha256:" + strings.Repeat("a", 64)
+	container := func(id string, at time.Time) testContainer {
+		created := apiContainer(id, "shop/api:1.0", image, at)
+		created.Labels["traefik.http.routers.shop-api.tls"] = "true"
+		return created
+	}
+	fake.set(container("api1", base))
+	first := newDiscoverer(t, fake, st)
+	mustResync(t, first)
+	want := first.TLSDomains()
+	if len(want) == 0 {
+		t.Fatal("no TLS domains for a running container")
+	}
+	// Before the first resync nothing says which containers run, and the
+	// certificate of a stopped one would be Traefik's default.
+	restarted := newDiscoverer(t, fake, st)
+	if err := restarted.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if domains := restarted.TLSDomains(); len(domains) != 0 {
+		t.Errorf("TLSDomains() after Load = %v, want none", domains)
+	}
+	mustResync(t, restarted)
+	if domains := restarted.TLSDomains(); !slices.Equal(domains, want) {
+		t.Errorf("TLSDomains() after the first resync = %v, want %v", domains, want)
+	}
+	fake.set(container("api2", base.Add(time.Hour)))
+	mustResync(t, restarted)
+	if domains := restarted.TLSDomains(); !slices.Equal(domains, want) {
+		t.Errorf("TLSDomains() after a recreate = %v, want %v", domains, want)
+	}
+}
+
+func TestResyncKeepsAContainerItCannotInspect(t *testing.T) {
+	fake := newFakeDocker(t)
+	st, databaseURL, schema := testSchema(t)
+	fake.set(apiContainer("api1", "shop/api:1.0", "sha256:"+strings.Repeat("a", 64), time.Now().UTC()))
+	d := newDiscoverer(t, fake, st)
+	mustResync(t, d)
+	fake.mu.Lock()
+	fake.broken = "api1"
+	fake.mu.Unlock()
+	mustResync(t, d)
+	if d.Model().Containers["api1"] == nil {
+		t.Error("the container left the model because one inspect failed")
+	}
+	var removed int
+	if err := testConn(t, databaseURL, schema).QueryRow(t.Context(), `select count(*) from containers where removed_at is not null`).Scan(&removed); err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Error("the container was recorded as removed because one inspect failed")
+	}
+}
+
+func TestFailedPassDoesNotLoseOrRepeatADeploy(t *testing.T) {
+	fake := newFakeDocker(t)
+	st, databaseURL, schema := testSchema(t)
+	conn := testConn(t, databaseURL, schema)
+	base := time.Now().UTC().Add(-time.Hour)
+	image := "sha256:" + strings.Repeat("a", 64)
+	fake.set(apiContainer("api1", "shop/api:1.0", image, base))
+	d := newDiscoverer(t, fake, st)
+	mustResync(t, d)
+	// Containers cannot be written for one pass after each change.
+	failOnce := func() {
+		t.Helper()
+		if _, err := conn.Exec(t.Context(), `alter table containers add constraint refuse check (false) not valid`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Resync(t.Context()); err == nil {
+			t.Fatal("Resync() error = nil, want the write to fail")
+		}
+		if _, err := conn.Exec(t.Context(), `alter table containers drop constraint refuse`); err != nil {
+			t.Fatal(err)
+		}
+		mustResync(t, d)
+	}
+	fake.set(apiContainer("api2", "shop/api:2.0", "sha256:"+strings.Repeat("b", 64), base.Add(10*time.Minute)))
+	failOnce()
+	if got := countEvents(t, conn, "deploy"); got != 1 {
+		t.Errorf("deploy events = %d, want 1", got)
+	}
+	var changes int
+	if err := conn.QueryRow(t.Context(), `select jsonb_array_length(data->'changes') from events where kind = 'deploy'`).Scan(&changes); err != nil || changes != 1 {
+		t.Errorf("deploy changes = %d, %v, want 1", changes, err)
+	}
+	fake.set(apiContainer("api3", "shop/api:2.0", "sha256:"+strings.Repeat("b", 64), base.Add(20*time.Minute)))
+	failOnce()
+	if got := countEvents(t, conn, "recreated"); got != 1 {
+		t.Errorf("recreated events = %d, want 1", got)
+	}
+}
+
+func TestEventStreamContinuesAfterTheLastEvent(t *testing.T) {
+	fake := newFakeDocker(t)
+	d := New(fake.host(), "", "", nil, discardLogger(), clock.System())
+	client, err := d.client(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	received := make(chan docker.Event, 1)
+	go d.watchEvents(ctx, client, time.Unix(1000, 0), received)
+	fake.events <- []byte(`{"Type":"container","Action":"start","time":2000,"timeNano":2000000000007,"Actor":{"ID":"a"}}`)
+	<-received
+	fake.events <- nil
+	waitFor(t, 10*time.Second, func() bool {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		return len(fake.since) == 2
+	})
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if want := []string{"1000.000000000", "2000.000000008"}; !slices.Equal(fake.since, want) {
+		t.Errorf("streams started from %v, want %v", fake.since, want)
 	}
 }
