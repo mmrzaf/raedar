@@ -341,7 +341,7 @@ func (e *Engine) routeReadings(now time.Time, s *snapshot) []reading {
 		if info.app != nil && info.app.SlowMinP95 != nil {
 			slowMin = *info.app.SlowMinP95
 		}
-		readings = append(readings, e.routeSlowReading(info, s, slowMin, severity, down[routeID]))
+		readings = append(readings, e.routeSlowReading(info, s, slowMin, down[routeID]))
 	}
 	return readings
 }
