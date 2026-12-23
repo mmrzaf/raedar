@@ -121,6 +121,37 @@ func TestSourceResumesWithoutLosingOrDoubleCounting(t *testing.T) {
 	}
 }
 
+// TestSourceRetriesWhereItStopped verifies that a failure in the middle counts
+// every line once, although the saved position never moves.
+func TestSourceRetriesWhereItStopped(t *testing.T) {
+	lines := sampleLines(t, "sample.log")
+	path := writeFile(t, lines...)
+	server := newLogsServer(t, lines)
+	for name, source := range map[string]func(*testCounter) *Source{
+		"file": func(counter *testCounter) *Source {
+			return newSource(path, &testModel{routeID: 3}, &testState{position: positionAtStart(t, path)}, counter)
+		},
+		"container": func(counter *testCounter) *Source {
+			model := &testModel{routeID: 3, traefik: discoveryContainerWithID("traefik-container")}
+			return New(Options{DockerHost: server.host()}, model, &testState{}, counter, discardLogger(), &testClock{now: testBase})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := &testCounter{refuse: len(lines) / 2}
+			runUntil(t, source(counter), counter, len(lines))
+			measurements := counter.counted()
+			if len(measurements) != len(lines) {
+				t.Fatalf("measurements = %d, want %d", len(measurements), len(lines))
+			}
+			for i, text := range lines {
+				if want, _ := parseLine([]byte(text)); !measurements[i].Time.Equal(want.Time) {
+					t.Fatalf("measurement %d = %v, want line %d", i, measurements[i].Time, i)
+				}
+			}
+		})
+	}
+}
+
 func TestSourceHandlesRenameRotation(t *testing.T) {
 	lines := sampleLines(t, "sample.log")
 	path := writeFile(t, lines[0])
