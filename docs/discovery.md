@@ -116,6 +116,10 @@ All labels are optional.
 | `raedar.probe.expect=200-299` | any container of an app | Status codes that count as healthy for the active check, for example `200`, `200-299` or `200,401`. |
 | `raedar.traefik=true` | the Traefik container | Marks Traefik when it cannot be detected by image name. |
 
+One Traefik router can be left out on its own: `traefik.http.routers.<router>.raedar.ignore=true` keeps its traffic numbers and skips its route rules.
+
+When two apps define the same router, as in a blue-green deploy, the route belongs to the app whose container runs, the newest one if both do.
+
 App-level labels are read from all containers of the app. If two containers disagree, the most recently created container wins.
 
 The catch-all file router (`fallback@*`) and the synthetic `(unrouted)` route are not attached to an app, even though they are defined by Traefik or seen in its access log. Their traffic is still recorded, but it does not count toward the Traefik app's request or error numbers and never pages.

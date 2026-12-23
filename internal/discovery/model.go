@@ -5,6 +5,7 @@ package discovery
 
 import (
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -160,6 +161,9 @@ type Route struct {
 	Ignored bool
 	// Service is the router's Traefik service, for display.
 	Service string
+	// Running reports whether a running container defines the router. Traefik
+	// drops the routers of stopped containers.
+	Running bool
 }
 
 // Traefik is the detected Traefik container.
@@ -255,23 +259,76 @@ func build(inspected []docker.ContainerInspect, traefikName, selfHostname string
 	for _, app := range model.Apps {
 		resolveAppLabels(app, containers, logger)
 	}
-	for _, container := range containers {
+	// Replicas define the same routers. When two apps do, as in a blue-green
+	// deploy, the route belongs to the newest running container's app.
+	byPriority := slices.Clone(containers)
+	slices.SortStableFunc(byPriority, func(a, b *Container) int {
+		if a.running() != b.running() {
+			if a.running() {
+				return -1
+			}
+			return 1
+		}
+		return b.CreatedAt.Compare(a.CreatedAt)
+	})
+	for _, container := range byPriority {
 		if container.App == nil {
 			continue
 		}
 		for _, route := range routesFromLabels(container.Labels) {
-			if existing, ok := model.Routes[route.Name]; ok {
-				existing.App = container.App
+			if model.Routes[route.Name] != nil {
 				continue
 			}
-			route := route
 			route.App = container.App
+			route.Running = container.running()
 			model.Routes[route.Name] = &route
 			container.App.Routes[route.Name] = &route
 		}
 	}
 	model.Traefik = detectTraefik(traefikName, containers, selfHostname)
 	return model
+}
+
+// running reports whether the container runs.
+func (c *Container) running() bool { return c.State == "running" }
+
+// addAccessRoutes adds the routes that only the access log knows and places
+// each in its app, which may have changed since the route was first seen. The
+// routes are copied, because the ones given belong to a published model.
+func (m *Model) addAccessRoutes(routes []*Route) {
+	for _, known := range routes {
+		if m.Routes[known.Name] != nil {
+			continue
+		}
+		route := *known
+		if app := m.accessRouteApp(route.Name); app != nil {
+			route.App = app
+		} else if route.App != nil && m.Apps[route.App.Name] != nil {
+			route.App = m.Apps[route.App.Name]
+		}
+		m.Routes[route.Name] = &route
+		if route.App != nil {
+			route.App.Routes[route.Name] = &route
+		}
+	}
+}
+
+// accessRouteApp returns the app a router name from the access log belongs to:
+// the app of the container whose default router name it is, or else the app
+// that runs Traefik. The catch-all and the synthetic unrouted route are no
+// app's traffic. Keeping them out of the Traefik app also keeps their 4xx and
+// 5xx out of that app's numbers and alerts.
+func (m *Model) accessRouteApp(name string) *App {
+	if IsCatchAllRoute(name) {
+		return nil
+	}
+	if app := defaultRouterApp(m.Containers, name); app != nil {
+		return app
+	}
+	if m.Traefik != nil {
+		return m.Traefik.Container.App
+	}
+	return nil
 }
 
 // app returns the app with this name, creating it when needed.

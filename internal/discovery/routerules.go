@@ -246,23 +246,21 @@ func isWordByte(b byte) bool {
 }
 
 // defaultRouterApp returns the app that runs the container whose default
-// Traefik router name is routerName, which has the form <service>-<project>.
-func defaultRouterApp(containers []*Container, routerName string) (*App, bool) {
+// Traefik router name is routerName, which has the form <service>-<project>,
+// or nil when there is none.
+func defaultRouterApp(containers map[string]*Container, routerName string) *App {
 	name, provider, found := strings.Cut(routerName, "@")
 	if !found || provider != "docker" {
-		return nil, false
+		return nil
 	}
 	for _, container := range containers {
 		service := container.Labels[labelComposeService]
 		project := container.Labels[labelComposeProject]
-		if service == "" || project == "" {
-			continue
-		}
-		if service+"-"+project == name {
-			return container.App, true
+		if service != "" && project != "" && service+"-"+project == name && container.App != nil {
+			return container.App
 		}
 	}
-	return nil, false
+	return nil
 }
 
 // sortedKeys returns the keys of a string map in order.
