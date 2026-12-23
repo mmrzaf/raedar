@@ -58,11 +58,13 @@ type slotInfo struct {
 	health   string
 	state    string
 	running  bool
+	// startedAt is when the container last started, zero when unknown.
+	startedAt time.Time
 }
 
 // pathTop is the path that leads a rule's context.
 type pathTop struct {
-	pattern  string
+	path     string // method and pattern
 	requests int64
 	s5xx     int64
 	p95      float64
@@ -120,7 +122,7 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 	if s.slotSamples, err = e.store.SlotSamples(ctx, now.Add(-slotSampleWindow)); err != nil {
 		return nil, err
 	}
-	crashes, err := e.store.Events(ctx, store.EventCrashed, now.Add(-crashLookback), now.Add(time.Second))
+	crashes, err := e.store.Events(ctx, store.EventCrashed, now.Add(-max(crashLookback, e.cfg.Rules.CrashLoopWindow)), now.Add(time.Second))
 	if err != nil {
 		return nil, err
 	}
@@ -158,9 +160,6 @@ func (e *Engine) collect(ctx context.Context, now time.Time) (*snapshot, error) 
 
 // fillModel indexes the model the way the rules read it.
 func (s *snapshot) fillModel() {
-	if s.model == nil {
-		return
-	}
 	for _, route := range s.model.Routes {
 		if route.ID == 0 || route.Ignored {
 			continue
@@ -188,6 +187,7 @@ func (s *snapshot) fillModel() {
 				info.health = slot.Container.Health
 				info.state = slot.Container.State
 				info.running = slot.Container.State == "running"
+				info.startedAt = slot.Container.StartedAt
 			}
 			s.slots[slot.ID] = info
 		}
@@ -468,7 +468,7 @@ func (e *Engine) containerReadings(now time.Time, s *snapshot) []reading {
 			appID:        slot.appID,
 			slotID:       idOf(slot.slotID),
 			severity:     severity,
-			firing:       slot.health == "unhealthy",
+			firing:       slot.running && slot.health == "unhealthy",
 			alerts:       slot.alerts,
 			openAfter:    unhealthyOpenAfter,
 			resolveAfter: e.cfg.Rules.ResolveAfter,
@@ -477,7 +477,7 @@ func (e *Engine) containerReadings(now time.Time, s *snapshot) []reading {
 		})
 		readings = append(readings, e.memoryReading(slot, s))
 		readings = append(readings, e.restartingReading(now, slot, s))
-		readings = append(readings, e.stoppedReading(now, slot, s, severity))
+		readings = append(readings, e.stoppedReading(slot, s, severity))
 	}
 	return readings
 }
@@ -522,24 +522,29 @@ func (e *Engine) restartingReading(now time.Time, slot *slotInfo, s *snapshot) r
 		resolveAfter: crashLoopResolveAfter,
 		summary:      "container restarting",
 	}
-	var exitCodes []int
+	var crashes []crashData
 	for _, event := range s.crashes[slot.slotID] {
 		if event.TS.Before(now.Add(-e.cfg.Rules.CrashLoopWindow)) {
 			continue
 		}
-		exitCodes = append(exitCodes, crashExitCode(event))
+		crashes = append(crashes, decodeCrash(event))
 	}
-	reading.firing = len(exitCodes) >= e.cfg.Rules.CrashLoopCrashes
-	details := map[string]any{"crashes": len(exitCodes)}
-	if len(exitCodes) > 0 {
-		details["last_exit_code"] = exitCodes[len(exitCodes)-1]
+	reading.firing = len(crashes) >= e.cfg.Rules.CrashLoopCrashes
+	details := map[string]any{"crashes": len(crashes)}
+	if len(crashes) > 0 {
+		latest := crashes[len(crashes)-1]
+		details["last_exit_code"], details["oom"] = latest.ExitCode, latest.OOM
 	}
 	reading.details = details
 	return reading
 }
 
-// stoppedReading evaluates container.stopped for one slot.
-func (e *Engine) stoppedReading(now time.Time, slot *slotInfo, s *snapshot, severity store.Severity) reading {
+// stoppedReading evaluates container.stopped for one slot: its last run ended
+// in a crash and nothing started it again. A container that ran again after
+// the crash and was then stopped on purpose is not down because of the crash.
+// The crash is only read for crashLookback, so an open incident stays open for
+// as long as the container exists and does not run.
+func (e *Engine) stoppedReading(slot *slotInfo, s *snapshot, severity store.Severity) reading {
 	reading := reading{
 		rule:         RuleContainerStopped,
 		subject:      slot.subject,
@@ -554,29 +559,37 @@ func (e *Engine) stoppedReading(now time.Time, slot *slotInfo, s *snapshot, seve
 	var last *store.Event
 	for i := range s.crashes[slot.slotID] {
 		event := &s.crashes[slot.slotID][i]
-		if event.TS.Before(now.Add(-crashLookback)) {
+		// Docker reports some event times in whole seconds.
+		if event.TS.Before(slot.startedAt.Truncate(time.Second)) {
 			continue
 		}
 		last = event
 	}
-	reading.firing = last != nil && !slot.running
+	_, open := s.open[store.IncidentKey{Rule: RuleContainerStopped, Subject: slot.subject}]
+	reading.firing = !slot.running && (last != nil || open && slot.state != "")
 	reading.details = map[string]any{"running": slot.running, "state": slot.state}
 	if last != nil {
-		reading.details["exit_code"] = crashExitCode(*last)
+		crash := decodeCrash(*last)
+		reading.details["exit_code"], reading.details["oom"] = crash.ExitCode, crash.OOM
 		reading.details["crashed_at"] = last.TS
 	}
 	return reading
 }
 
-// crashExitCode returns the exit code of a crash event.
-func crashExitCode(event store.Event) int {
-	payload := struct {
-		ExitCode int `json:"exit_code"`
-	}{}
-	if err := json.Unmarshal(event.Data, &payload); err != nil {
-		return 0
+// crashData is what a crash event records about the exit.
+type crashData struct {
+	ExitCode int  `json:"exit_code"`
+	OOM      bool `json:"oom"`
+}
+
+// decodeCrash returns what a crash event recorded. A crash without readable
+// data is still a crash, so it counts with an exit code of 0.
+func decodeCrash(event store.Event) crashData {
+	var data crashData
+	if err := json.Unmarshal(event.Data, &data); err != nil {
+		return crashData{}
 	}
-	return payload.ExitCode
+	return data
 }
 
 // windowDetails describes a route window for an incident.
