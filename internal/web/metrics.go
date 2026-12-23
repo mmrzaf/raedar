@@ -92,10 +92,13 @@ var (
 	}
 	diskMetrics = []metric[store.DiskBin]{
 		{name: "used", unit: "percent", daily: aggregateMax, pattern: true, value: func(b store.DiskBin) (float64, bool) {
-			if b.SizeBytes <= 0 {
+			// Like the rules and the host strip: the blocks reserved for
+			// root count as neither used nor free.
+			total := b.UsedBytesMax + b.AvailBytesMin
+			if total <= 0 {
 				return 0, false
 			}
-			return 100 * float64(b.UsedBytesMax) / float64(b.SizeBytes), true
+			return 100 * float64(b.UsedBytesMax) / float64(total), true
 		}},
 		{name: "inodes", unit: "count", daily: aggregateMax, pattern: true, value: always(func(b store.DiskBin) float64 { return float64(b.InodesUsedMax) })},
 		{name: "used_bytes", unit: "bytes", daily: aggregateMax, value: always(func(b store.DiskBin) float64 { return float64(b.UsedBytesMax) })},
