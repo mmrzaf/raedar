@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -549,5 +551,38 @@ func TestErrorRateOfCombinedTotalsIsNotTheMeanOfRates(t *testing.T) {
 	}
 	if _, known := (requestTotals{}).errorRate(); known {
 		t.Error("a total without requests must have an unknown rate, not 0%")
+	}
+}
+
+func TestRangePresets(t *testing.T) {
+	server := newTestServer(t)
+	for query, want := range map[string]string{"": "6h", "range=24h": "24h", "range=bogus": "6h", "from=100&to=200": "custom"} {
+		got := server.rangeFromQuery(httptest.NewRequest(http.MethodGet, "/?"+query, nil))
+		if got.Preset != want || !got.To.After(got.From) {
+			t.Errorf("range of %q = %+v, want preset %s", query, got, want)
+		}
+	}
+}
+
+func TestDiskPercentLeavesOutReservedBlocks(t *testing.T) {
+	m, _ := find(diskMetrics, "used")
+	value, ok := m.value(store.DiskBin{SizeBytes: 100, UsedBytesMax: 76, AvailBytesMin: 19})
+	if !ok || value != 80 {
+		t.Errorf("used = %v, %v, want 80 as df shows it", value, ok)
+	}
+}
+
+func TestRequestChartsEndAtTheLastWrittenMinute(t *testing.T) {
+	from := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
+	m, _ := find(routeMetrics, "requests")
+	points := routePoints(store.Range{From: from, To: from.Add(4 * time.Minute)}, time.Minute,
+		[]store.RouteBin{{TS: from, Requests: 7}}, m, true, from.Add(3*time.Minute))
+	data, err := json.Marshal(points)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := from.Unix()
+	if want := fmt.Sprintf("[[%d,7],[%d,0],[%d,0],[%d,null]]", at, at+60, at+120, at+180); string(data) != want {
+		t.Errorf("points = %s, want %s: quiet minutes are zero, unwritten ones unknown", data, want)
 	}
 }

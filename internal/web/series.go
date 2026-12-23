@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mmrzaf/raedar/internal/aggregate"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/store"
 )
@@ -234,7 +235,7 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		if err != nil {
 			return answer, err
 		}
-		answer.Points = routePoints(timeRange, bin, bins, m, every)
+		answer.Points = routePoints(timeRange, bin, bins, m, every, aggregate.WrittenUntil(s.clock.Now()))
 	case subjectApps:
 		return s.appsSeries(ctx, model, ref, timeRange, source, bin, every)
 	case subjectSlot:
@@ -369,7 +370,7 @@ func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref ser
 	if err != nil {
 		return answer, err
 	}
-	answer.Points = routePoints(timeRange, bin, bins, m, every)
+	answer.Points = routePoints(timeRange, bin, bins, m, every, aggregate.WrittenUntil(s.clock.Now()))
 	return answer, nil
 }
 
@@ -393,8 +394,9 @@ func binStarts[B any](timeRange store.Range, bin time.Duration, bins []B, at fun
 // routePoints returns one point per bin of the range. A bin without rows had
 // no requests: its counts are zero and its rates and latencies have no value,
 // so a chart drops to zero or leaves a gap instead of drawing a line across
-// the idle time.
-func routePoints(timeRange store.Range, bin time.Duration, bins []store.RouteBin, m metric[store.RouteBin], every bool) []seriesPoint {
+// the idle time. After written nothing is in the database yet, so a bin
+// without rows has no value there and the chart ends instead of dropping.
+func routePoints(timeRange store.Range, bin time.Duration, bins []store.RouteBin, m metric[store.RouteBin], every bool, written time.Time) []seriesPoint {
 	byStart := make(map[int64]store.RouteBin, len(bins))
 	for _, entry := range bins {
 		byStart[entry.TS.Unix()] = entry
@@ -404,6 +406,10 @@ func routePoints(timeRange store.Range, bin time.Duration, bins []store.RouteBin
 	for _, start := range starts {
 		entry, ok := byStart[start.Unix()]
 		if !ok {
+			if start.Add(bin).After(written) {
+				points = append(points, seriesPoint{TS: start.Unix()})
+				continue
+			}
 			entry = store.RouteBin{TS: start}
 		}
 		value, valid := m.value(entry)

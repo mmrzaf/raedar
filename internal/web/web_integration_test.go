@@ -213,10 +213,14 @@ func TestSeriesAPI(t *testing.T) {
 	}
 	var total float64
 	for _, point := range body.Series[0].Points {
-		if point[1] == nil {
-			t.Fatalf("route requests have a gap at %v, want zero", *point[0])
+		// The clock stands at the end of the range, when its last minute is not
+		// written yet; only that one is unknown.
+		if unwritten := int64(*point[0])+body.Bin > to-60; unwritten != (point[1] == nil) {
+			t.Fatalf("route requests at %v = %v, want a value exactly for the written minutes", *point[0], point[1])
 		}
-		total += *point[1]
+		if point[1] != nil {
+			total += *point[1]
+		}
 	}
 	if total != 40 {
 		t.Errorf("route requests total = %v, want the seeded 40 requests", total)
