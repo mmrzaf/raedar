@@ -270,8 +270,9 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// peerReadings evaluates peer.silent for every configured peer. A peer that
-// never reported counts as silent since Raedar started.
+// peerReadings evaluates peer.silent for every configured peer. Raedar could
+// not hear a peer before it started, so a new incident needs a silent timeout
+// since then too; one that is already open waits for the next heartbeat.
 func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 	last := make(map[string]time.Time, len(s.peers))
 	for _, peer := range s.peers {
@@ -283,11 +284,13 @@ func (e *Engine) peerReadings(now time.Time, s *snapshot) []reading {
 		if !seen {
 			at = e.startedAt
 		}
+		_, open := s.open[store.IncidentKey{Rule: RulePeerSilent, Subject: name}]
+		listening := now.Sub(e.startedAt) >= e.cfg.Heartbeat.Timeout
 		readings = append(readings, reading{
 			rule:         RulePeerSilent,
 			subject:      name,
 			severity:     store.SeverityCritical,
-			firing:       now.Sub(at) >= e.cfg.Heartbeat.Timeout,
+			firing:       open && !seen || now.Sub(at) >= e.cfg.Heartbeat.Timeout && (open || listening),
 			alerts:       true,
 			resolveAfter: 0,
 			summary:      "peer is silent",
