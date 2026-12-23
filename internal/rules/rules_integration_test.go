@@ -719,9 +719,21 @@ func TestHostDiskRules(t *testing.T) {
 	if len(changes) != 1 || changes[0].Kind != "escalated" {
 		t.Fatalf("changes = %+v, want one escalated change", changes)
 	}
+	// Just below the critical threshold it stays critical; two points below it
+	// steps down.
+	env.seedDisk(t, "/", 2, 94, 100, 1, 100)
+	env.evaluate(t, 3*time.Minute)
+	if incident := env.openIncident(t, RuleHostDisk, "/"); incident == nil || incident.Severity != "critical" {
+		t.Errorf("incident at 94 %% = %+v, want still critical", incident)
+	}
+	env.seedDisk(t, "/", 2, 92, 100, 1, 100)
+	env.evaluate(t, 4*time.Minute)
+	if incident := env.openIncident(t, RuleHostDisk, "/"); incident == nil || incident.Severity != "warning" {
+		t.Errorf("incident at 92 %% = %+v, want a warning", incident)
+	}
 	// Usage two points below the warning threshold resolves it.
 	env.seedDisk(t, "/", 2, 82, 100, 1, 100)
-	env.evaluate(t, 3*time.Minute)
+	env.evaluate(t, 5*time.Minute)
 	if env.openIncident(t, RuleHostDisk, "/") != nil {
 		t.Error("disk incident did not resolve below the hysteresis")
 	}

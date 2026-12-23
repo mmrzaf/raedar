@@ -66,7 +66,7 @@ While `container.restarting` is open for a slot, `container.crashed` stays quiet
 
 | Rule | Fires when | For | Severity |
 |---|---|---|---|
-| `host.disk` | A filesystem in `RAEDAR_DISKS` is at least `RAEDAR_DISK_WARN` (85 %) full; critical from `RAEDAR_DISK_CRIT` (95 %). Resolves when usage drops 2 points below the warning threshold. | 2 samples | warning / critical |
+| `host.disk` | A filesystem in `RAEDAR_DISKS` is at least `RAEDAR_DISK_WARN` (85 %) full; critical from `RAEDAR_DISK_CRIT` (95 %). Steps down to a warning, and resolves, only when usage is 2 points below the threshold. | 2 samples | warning / critical |
 | `host.disk_forecast` | The filesystem is at least 50 % full, has grown over the last 24 hours, and a straight-line projection of that growth reaches 100 % within `RAEDAR_DISK_FULL_WITHIN` (3 days). Needs at least 12 hours of data. Resolves when the projection moves beyond 1.5 × that period or growth stops. Quiet while `host.disk` is critical for the same filesystem. | — | warning |
 | `host.inodes` | Inode usage of a filesystem crosses the same thresholds as `host.disk`. | 2 samples | warning / critical |
 | `host.memory` | Available memory is below `RAEDAR_HOST_MEMORY_MIN_AVAILABLE` (5 %) of total. | 5 min | warning |

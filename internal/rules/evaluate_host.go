@@ -69,18 +69,18 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 	return readings
 }
 
-// diskReading evaluates host.disk or host.inodes for one filesystem. Usage
-// must drop two points below the warning threshold to resolve.
+// diskMargin is how many points usage must drop below a threshold before the
+// incident steps down or resolves, so usage around it does not flap.
+const diskMargin = 2
+
+// diskReading evaluates host.disk or host.inodes for one filesystem.
 func diskReading(rule, subject string, usage float64, cfg *config.Config, open map[store.IncidentKey]store.Incident, summary string) reading {
 	warn := float64(cfg.Rules.DiskWarn)
 	crit := float64(cfg.Rules.DiskCrit)
-	_, isOpen := open[store.IncidentKey{Rule: rule, Subject: subject}]
-	firing := usage >= warn
-	if isOpen {
-		firing = usage >= warn-2
-	}
+	incident, isOpen := open[store.IncidentKey{Rule: rule, Subject: subject}]
+	firing := usage >= warn || isOpen && usage >= warn-diskMargin
 	severity := store.SeverityWarning
-	if usage >= crit {
+	if usage >= crit || isOpen && incident.Severity == store.SeverityCritical && usage >= crit-diskMargin {
 		severity = store.SeverityCritical
 	}
 	return reading{
