@@ -19,6 +19,8 @@ const (
 	// newly created silence visible within a minute even when the original
 	// wait was 30 days.
 	pageRecheck = time.Minute
+	// recordTimeout bounds recording the outcome of a send.
+	recordTimeout = 5 * time.Second
 	// pageBatch is how many due pages one dispatcher pass handles.
 	pageBatch = 200
 	// notifyReconcileWindow is how far back the periodic planner looks for
@@ -458,6 +460,10 @@ func (n *Notifier) sendPages(ctx context.Context, pages []sendablePage, now time
 	message := Message{Text: f.text(g), SMS: f.smsText(g), Document: f.document(g)}
 
 	messageID, err := n.sendOne(ctx, channel, message, ready[0].page.Recipient)
+	// The outcome is recorded even when Raedar stops meanwhile; a sent page
+	// left pending would be sent again after the restart.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
 	if err != nil {
 		if limit != nil {
 			limit.undo()
@@ -542,7 +548,8 @@ type sendablePage struct {
 
 // sendOne posts a message to one recipient of a channel and returns the
 // Telegram message id when the channel reports one.
-func (n *Notifier) sendOne(ctx context.Context, channel Channel, message Message, recipient string) (int64, error) {
+func (n *Notifier) sendOne(ctx context.Context, channel Channel, message Message, recipient string) (messageID int64, err error) {
+	defer func() { n.ReportChannel(ctx, channel.Kind(), err) }()
 	if fan, ok := channel.(fanOut); ok {
 		results := fan.SendEach(ctx, message, []string{recipient})
 		if len(results) != 1 {

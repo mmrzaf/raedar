@@ -17,6 +17,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
 	"github.com/mmrzaf/raedar/internal/rules"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -53,6 +54,10 @@ type Store interface {
 	// FailPendingDeliveries marks deliveries left pending by an earlier run
 	// as failed.
 	FailPendingDeliveries(ctx context.Context, reason string) (int64, error)
+	// RecordSourceStatus records whether a channel can be reached.
+	RecordSourceStatus(ctx context.Context, source, status, lastError string, at time.Time) error
+	// ForgetSource removes the recorded state of a channel.
+	ForgetSource(ctx context.Context, source string) error
 	// OpenIncidentCount returns the number of currently open incidents.
 	OpenIncidentCount(ctx context.Context) (int, error)
 }
@@ -76,6 +81,8 @@ type Notifier struct {
 	formatter formatter
 	limiters  map[Kind]*limiter
 	gate      *Gate
+	// reach records whether each channel can be reached.
+	reach map[Kind]*sourcestatus.Reporter
 
 	// workMu serializes the planner and the dispatcher. They run from the
 	// rules goroutine and the background loop, and both may send a page.
@@ -148,6 +155,7 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		clock:      clock,
 		channels:   newChannels(cfg, proxied, direct, clock),
 		limiters:   make(map[Kind]*limiter),
+		reach:      make(map[Kind]*sourcestatus.Reporter),
 		lastPageAt: clock.Now(),
 	}
 	notifier.formatter = formatter{
@@ -169,6 +177,7 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		QuietZone:      cfg.Notify.Silent.QuietZone,
 	}
 	for kind := range notifier.channels {
+		notifier.reach[kind] = sourcestatus.New(string(kind), st, clock, logger)
 		limit := cfg.Notify.RateLimit
 		if kind == KindSMS {
 			limit = cfg.Notify.SMSRateLimit

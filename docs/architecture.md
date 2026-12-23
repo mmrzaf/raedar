@@ -120,7 +120,7 @@ Only PostgreSQL is required. Every other source can be missing or failing, and R
 | Traefik TLS address | No certificate checks. |
 | Docker `SYSTEM` permission | No Docker disk usage breakdown. |
 
-The state of each source (ok, degraded, unavailable, last error) is shown in the UI. A source that fails after having worked opens a `raedar.source` incident.
+The state of each source (ok, degraded, unavailable, last error) is shown in the UI. A source that fails for 5 minutes opens a `raedar.source` incident, and so does a notification channel that cannot be reached.
 
 If PostgreSQL becomes unreachable while running, the aggregator keeps its buckets in memory and retries the write. When 20,000 buckets are waiting, the access log stops reading until the database returns; the lines stay in the file, which Raedar keeps open across rotation, and are read then.
 

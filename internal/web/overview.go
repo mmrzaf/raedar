@@ -17,6 +17,7 @@ import (
 	"github.com/mmrzaf/raedar/internal/source/probe"
 	"github.com/mmrzaf/raedar/internal/source/systemd"
 	"github.com/mmrzaf/raedar/internal/source/tlscheck"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -38,6 +39,9 @@ var sourceLabels = map[string]string{
 	systemd.SourceName:    "systemd units",
 	tlscheck.SourceName:   "Certificate checks",
 	probe.SourceName:      "Probes",
+	sourcestatus.Telegram: "Telegram",
+	sourcestatus.SMS:      "SMS",
+	sourcestatus.Webhook:  "Webhook",
 }
 
 // incidentView is one open incident.

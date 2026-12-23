@@ -163,11 +163,24 @@ mutes after the 30-day cap, so the silence list in the alerts column stays reada
 Every incident episode has one page per channel and recipient. The page moves
 through `pending`, `announced`, `resolving` and `resolved`, or ends as
 `cancelled` when it was acked, the app disabled alerts, the episode resolved
-before it was announced, or flap policy deliberately dropped it. Silence,
+before it was announced, or flap policy dropped a one-shot event. Silence,
 quiet hours, pager cooldown, rate limiting and transport failures only move the
 `due_at`; they never delete the obligation. The incident's panel shows the current
 state and the reason a page is waiting. The deliveries in the alerts column keep the audit row
 for every suppression, attempt and send.
+
+### An unreachable channel
+
+A dead channel cannot report itself, so Raedar records whether each one can be
+reached: from every message it sends and, for Telegram, from polling for
+commands, which notices an outage within a minute even when there is nothing to
+send. After 5 minutes a `raedar.source` warning opens under "Needs attention"
+and closes when the channel works again. SMS and webhooks are only tried when
+there is a message, so their state is the outcome of the last one. A recipient
+that refuses the bot does not count: Telegram answered.
+
+Configure a second channel for critical incidents. It is the only way to hear
+about an outage of the first without looking at the screen.
 
 ### Quiet hours
 
