@@ -93,14 +93,14 @@ func TestDigestSummarizesThePreviousDay(t *testing.T) {
 	incident := store.Incident{
 		Rule: "route.errors", Subject: "shop@docker", AppID: &appID, RouteID: &routeID, Severity: "warning",
 		OpenedAt: clock.now.Add(-3 * time.Hour), ResolvedAt: &resolvedAt, Summary: "5xx errors",
-		Details: []byte(`{"app":"shop"}`),
+		Details: []byte(`{}`),
 	}
 	if _, err := st.InsertIncident(ctx, incident); err != nil {
 		t.Fatalf("InsertIncident() error = %v", err)
 	}
 	if _, err := st.InsertIncident(ctx, store.Incident{
 		Rule: "route.slow", Subject: "shop@docker", AppID: &appID, RouteID: &routeID, Severity: "warning",
-		OpenedAt: clock.now.Add(-time.Hour), Summary: "slow responses", Details: []byte(`{"app":"shop"}`),
+		OpenedAt: clock.now.Add(-time.Hour), Summary: "slow responses", Details: []byte(`{}`),
 	}); err != nil {
 		t.Fatalf("InsertIncident() error = %v", err)
 	}
@@ -154,9 +154,11 @@ func TestDigestSummarizesThePreviousDay(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Raedar digest — host-1",
-		"incidents in the last 24 hours",
+		"2 incidents in the last 24 hours, 1 still open.",
+		"route.slow: 1 (longest 1 h)",
+		"/: 52% used (+2.2 GB in 24 h), full in about 20 days",
 		"Open incidents:",
-		"slow responses",
+		"shop · slow responses since 08:00",
 		"route.errors: 1",
 		"Deploys:",
 		"shop: 1",

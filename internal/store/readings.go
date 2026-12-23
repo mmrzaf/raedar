@@ -401,3 +401,20 @@ func (s *Store) LatestHostSample(ctx context.Context) (*HostMinute, error) {
 	}
 	return &sample, nil
 }
+
+// DockerDiskLatest returns the newest Docker disk usage report, or nil when
+// there is none.
+func (s *Store) DockerDiskLatest(ctx context.Context) (*DockerDisk, error) {
+	var usage DockerDisk
+	err := s.pool.QueryRow(ctx, `
+		select ts, images_bytes, images_reclaimable_bytes, build_cache_bytes, volumes_bytes, containers_bytes
+		from docker_disk order by ts desc limit 1`).Scan(&usage.TS, &usage.ImagesBytes,
+		&usage.ImagesReclaimableBytes, &usage.BuildCacheBytes, &usage.VolumesBytes, &usage.ContainersBytes)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read Docker disk usage: %w", err)
+	}
+	return &usage, nil
+}

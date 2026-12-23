@@ -369,3 +369,50 @@ func (s *Store) ResourceSeries(ctx context.Context, slotIDs []int64, r Range, so
 	}
 	return bins, nil
 }
+
+// AppDayStats is one app's request and latency data over a day.
+type AppDayStats struct {
+	// AppID is the app.
+	AppID int64
+	// Name is the app name.
+	Name string
+	// Requests counts the requests.
+	Requests int64
+	// S5xx counts the failing responses.
+	S5xx int64
+	// Latency is the summed latency histogram.
+	Latency Histogram
+}
+
+// AppDayStats sums the hourly data of every app over a time range.
+func (s *Store) AppDayStats(ctx context.Context, from, to time.Time) ([]AppDayStats, error) {
+	rows, err := s.pool.Query(ctx, `
+		select a.id, a.name, sum(rh.requests), sum(rh.s5xx), raedar_hist_sum(rh.latency)
+		from route_hour rh
+		join routes r on r.id = rh.route_id
+		join apps a on a.id = r.app_id
+		where rh.ts >= $1 and rh.ts < $2
+		group by a.id, a.name`, from, to)
+	if err != nil {
+		return nil, fmt.Errorf("read app day stats: %w", err)
+	}
+	defer rows.Close()
+	var stats []AppDayStats
+	for rows.Next() {
+		var (
+			entry     AppDayStats
+			histogram []int32
+		)
+		if err := rows.Scan(&entry.AppID, &entry.Name, &entry.Requests, &entry.S5xx, &histogram); err != nil {
+			return nil, fmt.Errorf("scan app day stats: %w", err)
+		}
+		if entry.Latency, err = LoadHistogram(histogram); err != nil {
+			return nil, fmt.Errorf("read app day stats: %w", err)
+		}
+		stats = append(stats, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read app day stats: %w", err)
+	}
+	return stats, nil
+}
