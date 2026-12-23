@@ -50,7 +50,6 @@ services:
       CONTAINERS: 1
       EVENTS: 1
       INFO: 1
-      PING: 1
       VERSION: 1
       SYSTEM: 1      # optional: Docker disk usage
       POST: 0

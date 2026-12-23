@@ -44,11 +44,11 @@ Docker already keeps recent logs. Showing them live around a point on a chart co
 
 ## A small Docker client of its own
 
-Raedar uses nine read-only endpoints. The official Docker client library is large and changes often; a few hundred lines over `net/http` are easier to audit and keep the binary small.
+Raedar uses eight read-only endpoints. The official Docker client library is large and changes often; a few hundred lines over `net/http` are easier to audit and keep the binary small.
 
 ## Server-rendered pages without a front-end build
 
-The UI is a handful of pages with charts. Go templates, plain JavaScript modules and uPlot are enough, keep the repository approachable for contributors, and avoid a Node.js toolchain in the build.
+The UI is one screen with charts. Go templates, plain JavaScript modules and uPlot are enough, keep the repository approachable for contributors, and avoid a Node.js toolchain in the build.
 
 ## Generic SMS only
 

@@ -88,16 +88,6 @@ type Version struct {
 	APIVersion string `json:"ApiVersion"`
 }
 
-// Ping checks that the daemon answers.
-func (c *Client) Ping(ctx context.Context) error {
-	resp, err := c.get(ctx, "/_ping", nil, false)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	return nil
-}
-
 // Version returns the daemon version.
 func (c *Client) Version(ctx context.Context) (Version, error) {
 	var version Version

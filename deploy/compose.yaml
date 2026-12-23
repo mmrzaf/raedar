@@ -82,7 +82,6 @@ services:
       CONTAINERS: 1   # inspect, stats, logs
       EVENTS: 1
       INFO: 1
-      PING: 1
       VERSION: 1
       SYSTEM: ${SOCKET_PROXY_SYSTEM:-1}   # /system/df: Docker disk usage; 0 turns it off
       POST: 0

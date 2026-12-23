@@ -85,8 +85,6 @@ func replay(t *testing.T) http.HandlerFunc {
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.URL.Path == "/_ping":
-			w.Write([]byte("OK"))
 		case r.URL.Path == "/version":
 			w.Write(testdata(t, "version.json"))
 		case files[r.URL.Path] != "":
@@ -105,17 +103,6 @@ func TestConnectNegotiatesAPIVersion(t *testing.T) {
 	uris := server.uris()
 	if len(uris) != 1 || uris[0] != "/version" {
 		t.Errorf("requests = %v, want only /version", uris)
-	}
-}
-
-func TestPing(t *testing.T) {
-	client, server := connect(t, replay(t))
-	if err := client.Ping(context.Background()); err != nil {
-		t.Fatalf("Ping() error = %v", err)
-	}
-	uris := server.uris()
-	if uris[len(uris)-1] != "/_ping" {
-		t.Errorf("last request = %q, want /_ping", uris[len(uris)-1])
 	}
 }
 
