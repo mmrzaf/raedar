@@ -79,14 +79,14 @@ While `container.restarting` is open for a slot, `container.crashed` stays quiet
 | `cert.expiry` | The certificate served for a domain expires within `RAEDAR_CERT_WARN` (14 days); critical within `RAEDAR_CERT_CRIT` (3 days) or when expired. | warning / critical |
 | `cert.invalid` | Traefik serves its default certificate for the domain, or a certificate that does not cover it. | warning |
 
-Certificate incidents resolve when the next check is fine. Checks run every 6 hours, so a fixed certificate can take up to that long to resolve; the TLS page shows the time of the last check. When the route that served a domain disappears, its certificate readings stop and the incident resolves after `RAEDAR_RESOLVE_AFTER`; it no longer lingers until the certificate row is pruned.
+Certificate incidents resolve when the next check is fine. Checks run every 6 hours, so a fixed certificate can take up to that long to resolve; the certificates in the host's panel show the time of the last check. When the route that served a domain disappears, its certificate readings stop and the incident resolves after `RAEDAR_RESOLVE_AFTER`; it no longer lingers until the certificate row is pruned.
 
 ### Raedar itself
 
 | Rule | Fires when | Severity |
 |---|---|---|
 | `peer.silent` | A peer listed in `RAEDAR_HEARTBEAT_PEERS` has sent no heartbeat for `RAEDAR_HEARTBEAT_TIMEOUT` (3 minutes). Resolves on the next heartbeat. | critical |
-| `raedar.source` | A source that was working has failed for 5 minutes (unreadable access log, unreachable Docker API, D-Bus errors). | warning |
+| `raedar.source` | A source has failed for 5 minutes (unreadable access log, unreachable Docker API, D-Bus errors), or a notification channel cannot be reached for that long (see [notifications.md](notifications.md#an-unreachable-channel)). | warning |
 | `raedar.database` | Raedar cannot write to PostgreSQL for 2 minutes. Sent from memory, without being stored first. | critical |
 
 ## Severity

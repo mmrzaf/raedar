@@ -833,6 +833,7 @@ func TestHostUnitFailedRule(t *testing.T) {
 
 func TestCertRules(t *testing.T) {
 	env := newTestEnv(t)
+	env.cfg.Docker.TLSDomains = []string{"shop.example.com", "other.example.com"}
 	expiring := env.start.Add(7 * 24 * time.Hour)
 	if err := env.store.UpsertCert(context.Background(), store.Cert{
 		Domain: "shop.example.com", CheckedAt: env.start, Status: "expiring", NotAfter: &expiring,
@@ -864,6 +865,16 @@ func TestCertRules(t *testing.T) {
 	env.evaluate(t, 2*time.Minute)
 	if env.openIncident(t, RuleCertInvalid, "other.example.com") == nil {
 		t.Error("cert.invalid did not open for the default certificate")
+	}
+	// A check that cannot connect proves nothing about either certificate.
+	for _, domain := range env.cfg.Docker.TLSDomains {
+		if err := env.store.UpsertCert(t.Context(), store.Cert{Domain: domain, CheckedAt: env.start, Status: "error", Error: "connection refused"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.evaluate(t, 150*time.Second)
+	if env.openIncident(t, RuleCertExpiry, "shop.example.com") == nil || env.openIncident(t, RuleCertInvalid, "other.example.com") == nil {
+		t.Error("a failed check resolved a certificate incident")
 	}
 	// A fine check resolves the expiry incident.
 	fine := env.start.Add(90 * 24 * time.Hour)

@@ -8,12 +8,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"io"
+	"log"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -339,6 +343,54 @@ func TestCheckRecordsHandshakeErrors(t *testing.T) {
 	status, _ := st.statusOf()
 	if status != "degraded" {
 		t.Errorf("status = %q, want degraded", status)
+	}
+}
+
+func TestFailedCheckIsRepeatedWithinMinutes(t *testing.T) {
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	certificate := issue(t, "a.example.com", []string{"a.example.com", "b.example.com"}, now.Add(-time.Hour), now.Add(90*24*time.Hour))
+	var broken atomic.Bool
+	broken.Store(true)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	server.Config.ErrorLog = log.New(io.Discard, "", 0)
+	server.TLS = &tls.Config{GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		if hello.ServerName == "b.example.com" && broken.Load() {
+			return nil, errors.New("not now")
+		}
+		return &certificate.certificate, nil
+	}}
+	server.StartTLS()
+	defer server.Close()
+	st := &fakeStore{}
+	model := &fakeModel{domains: []discovery.TLSDomain{{Name: "a.example.com"}, {Name: "b.example.com"}}}
+	clk := &testClock{now: now}
+	checker := New(server.Listener.Addr().String(), model, nil, st, discardLogger(), clk, 14*24*time.Hour)
+	checker.checkDue(t.Context())
+	clk.now = now.Add(time.Minute)
+	checker.checkDue(t.Context())
+	if status, message := st.statusOf(); status != "degraded" || message != "1 of 2 domains could not be checked" {
+		t.Errorf("status = %q, %q, want degraded while one domain fails", status, message)
+	}
+	broken.Store(false)
+	clk.now = now.Add(retryInterval)
+	checker.checkDue(t.Context())
+	if status, _ := st.statusOf(); status != "ok" {
+		t.Errorf("status = %q, want ok after the repeated check", status)
+	}
+	if want := []string{"a.example.com", "b.example.com", "b.example.com"}; !slices.Equal(st.order, want) {
+		t.Errorf("checks = %v, want %v", st.order, want)
+	}
+}
+
+func TestStatusForgetsRemovedDomains(t *testing.T) {
+	st := &fakeStore{}
+	model := &fakeModel{domains: []discovery.TLSDomain{{Name: "gone.example.com"}}}
+	checker := New("127.0.0.1:1", model, nil, st, discardLogger(), &testClock{now: time.Now()}, time.Hour)
+	checker.checkDue(t.Context())
+	model.domains = nil
+	checker.checkDue(t.Context())
+	if status, _ := st.statusOf(); status != "ok" {
+		t.Errorf("status = %q, want ok once the failing domain is gone", status)
 	}
 }
 

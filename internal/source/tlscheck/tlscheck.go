@@ -29,6 +29,9 @@ const (
 	// jitter is the window over which checks of different domains are
 	// spread.
 	jitter = time.Hour
+	// retryInterval is how soon a failed check is repeated. It is shorter
+	// than the time a source may fail before it becomes an incident.
+	retryInterval = 2 * time.Minute
 	// pollInterval is how often due domains are looked for.
 	pollInterval = time.Minute
 	// dialTimeout bounds one TLS handshake.
@@ -93,6 +96,8 @@ type Checker struct {
 
 	mu   sync.Mutex
 	next map[string]time.Time
+	// failing holds the domains whose last check could not connect.
+	failing map[string]bool
 }
 
 // New returns a certificate checker. address is the configured Traefik HTTPS
@@ -111,6 +116,7 @@ func New(address string, model Model, extra []string, st Store, logger *slog.Log
 		poll:     pollInterval,
 		spread:   randomSpread,
 		next:     make(map[string]time.Time),
+		failing:  make(map[string]bool),
 		status:   sourcestatus.New(SourceName, st, clock, logger),
 	}
 }
@@ -137,38 +143,67 @@ func (c *Checker) checkDue(ctx context.Context) {
 		return
 	}
 	now := c.clock.Now()
-	due := 0
-	failures := 0
-	for _, domain := range c.domains() {
-		c.mu.Lock()
-		at, seen := c.next[domain.Name]
-		dueNow := !seen || !now.Before(at)
-		c.mu.Unlock()
-		if !dueNow {
+	domains := c.domains()
+	for _, domain := range domains {
+		if !c.due(domain.Name, now) {
 			continue
 		}
-		due++
-		c.mu.Lock()
-		c.next[domain.Name] = now.Add(c.interval + c.spread(c.jitter()))
-		c.mu.Unlock()
-		if err := c.check(ctx, address, domain, now); err != nil {
-			failures++
+		err := c.check(ctx, address, domain, now)
+		if ctx.Err() != nil {
+			return // stopping
+		}
+		repeated := c.schedule(domain.Name, now, err != nil)
+		if err != nil && !repeated {
 			c.logger.Warn("check certificate", slog.String("domain", domain.Name), slog.String("error", err.Error()))
 		}
 	}
-	if due == 0 {
-		return
-	}
-	if failures > 0 {
-		c.status.Report(ctx, store.StatusDegraded, fmt.Errorf("%d of %d domains could not be checked", failures, due))
+	if failures := c.failures(domains); failures > 0 {
+		c.status.Report(ctx, store.StatusDegraded, fmt.Errorf("%d of %d domains could not be checked", failures, len(domains)))
 		return
 	}
 	c.status.Report(ctx, store.StatusOK, nil)
 }
 
-// jitter returns the jitter window.
-func (c *Checker) jitter() time.Duration {
-	return jitter
+// due reports whether a domain's next check is due.
+func (c *Checker) due(name string, now time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	at, seen := c.next[name]
+	return !seen || !now.Before(at)
+}
+
+// schedule records the outcome of a check and when the next one is due. It
+// reports whether the check before it failed too.
+func (c *Checker) schedule(name string, now time.Time, failed bool) (repeated bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	repeated = failed && c.failing[name]
+	if failed {
+		c.failing[name] = true
+		c.next[name] = now.Add(retryInterval)
+		return repeated
+	}
+	delete(c.failing, name)
+	c.next[name] = now.Add(c.interval + c.spread(jitter))
+	return false
+}
+
+// failures returns how many of the domains failed their last check, and
+// forgets the domains that are not checked any more.
+func (c *Checker) failures(domains []discovery.TLSDomain) int {
+	current := make(map[string]bool, len(domains))
+	for _, domain := range domains {
+		current[domain.Name] = true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name := range c.next {
+		if !current[name] {
+			delete(c.next, name)
+			delete(c.failing, name)
+		}
+	}
+	return len(c.failing)
 }
 
 // domains returns the domains to check: every domain of a TLS route plus the
@@ -207,7 +242,7 @@ func (c *Checker) checkAddress() string {
 func (c *Checker) check(ctx context.Context, address string, domain discovery.TLSDomain, now time.Time) error {
 	state, err := handshake(ctx, address, domain.Name)
 	if err != nil {
-		if recordErr := c.record(ctx, store.Cert{
+		if recordErr := c.store.UpsertCert(ctx, store.Cert{
 			Domain:    domain.Name,
 			RouteID:   routeIDOf(domain),
 			CheckedAt: now,
@@ -221,15 +256,7 @@ func (c *Checker) check(ctx context.Context, address string, domain discovery.TL
 	result := Evaluate(state, domain.Name, now, c.warn, nil)
 	result.RouteID = routeIDOf(domain)
 	result.CheckedAt = now
-	return c.record(ctx, result)
-}
-
-// record stores one check.
-func (c *Checker) record(ctx context.Context, cert store.Cert) error {
-	if err := c.store.UpsertCert(ctx, cert); err != nil {
-		return err
-	}
-	return nil
+	return c.store.UpsertCert(ctx, result)
 }
 
 // handshake performs a TLS handshake with Traefik for one domain.

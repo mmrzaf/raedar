@@ -130,15 +130,15 @@ When the system D-Bus socket is mounted, Raedar reads systemd state through `org
 
 - `ListUnits` for every unit's load, active and sub state
 - for units in the `failed` state: `Result`, `ExecMainStatus` and the time the unit entered that state
-- for timers: last trigger time, next elapse time, and the unit they activate
+- timers are units like any other; the service a timer starts is listed, and alerts, on its own
 
 Reading unit state over D-Bus needs no privileges, so Raedar runs as an unprivileged user and cannot start, stop or change units. Units matching `RAEDAR_SYSTEMD_IGNORE` are skipped.
 
-A unit entering or leaving the `failed` state is recorded as an event. The host's panel lists the units with their state and last result.
+A unit entering or leaving the `failed` state is recorded as an event. Only units that failed at some time are stored; the host's panel lists them with their state and last result.
 
 ## TLS
 
-For every domain of every TLS route (and every domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. It runs every 6 hours per domain, spread over time, and right after a new domain appears.
+For every domain of every TLS route of a running container (and every domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. It runs every 6 hours per domain, spread over time, and right after a new domain appears. A check that got no certificate is repeated after 2 minutes.
 
 | Status | Meaning |
 |---|---|

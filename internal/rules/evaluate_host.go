@@ -199,13 +199,15 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 		// A certificate belongs to a route while that route exists. When the
 		// route disappears, drop its readings so the incident can resolve
 		// instead of lingering until the certificate row is pruned after
-		// seven days. Certificates without a route (RAEDAR_TLS_DOMAINS) are
-		// still checked.
+		// seven days. A certificate without a route belongs to
+		// RAEDAR_TLS_DOMAINS in the same way.
 		if cert.RouteID != nil {
 			info, ok := s.routes[*cert.RouteID]
 			if !ok || e.routeIgnored(info.route.Name) || !slices.Contains(info.route.Domains, cert.Domain) {
 				continue
 			}
+		} else if !slices.Contains(e.cfg.Docker.TLSDomains, cert.Domain) {
+			continue
 		}
 		severity := store.SeverityWarning
 		expiring := false
@@ -241,7 +243,11 @@ func (e *Engine) certReadings(now time.Time, s *snapshot) []reading {
 			summary:      "certificate expiring",
 			details:      details,
 		})
-		invalid := cert.Status == tlscheck.StatusDefault || cert.Status == tlscheck.StatusMismatch
+		// A failed check does not tell whether the certificate is right now, so
+		// an open incident stays open until a check sees the certificate.
+		_, open := s.open[store.IncidentKey{Rule: RuleCertInvalid, Subject: cert.Domain}]
+		invalid := cert.Status == tlscheck.StatusDefault || cert.Status == tlscheck.StatusMismatch ||
+			cert.Status == tlscheck.StatusError && open
 		summary := "certificate does not match the domain"
 		switch cert.Status {
 		case tlscheck.StatusDefault:
