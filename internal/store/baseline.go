@@ -133,6 +133,7 @@ func (s *Store) replaceBaselines(ctx context.Context, routeIDs []int64, samples 
 	if _, err := tx.Exec(ctx, `delete from baselines`); err != nil {
 		return fmt.Errorf("clear baselines: %w", err)
 	}
+	batch := &pgx.Batch{}
 	for _, routeID := range routeIDs {
 		for hour := 0; hour < 24; hour++ {
 			values := samples[baselineKey{routeID: routeID, hour: hour}]
@@ -145,13 +146,14 @@ func (s *Store) replaceBaselines(ctx context.Context, routeIDs []int64, samples 
 				medianP95 := median(values, func(sample baselineSample) float64 { return sample.p95 })
 				errorRate, p95 = &medianError, &medianP95
 			}
-			if _, err := tx.Exec(ctx, `
+			batch.Queue(`
 				insert into baselines (route_id, hour_of_day, error_rate, p95_ms, days_used, computed_at)
 				values ($1, $2, $3, $4, $5, $6)`,
-				routeID, hour, errorRate, p95, len(values), now); err != nil {
-				return fmt.Errorf("write baseline for route %d hour %d: %w", routeID, hour, err)
-			}
+				routeID, hour, errorRate, p95, len(values), now)
 		}
+	}
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("write baselines: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit baselines: %w", err)
