@@ -22,7 +22,8 @@ type Retention struct {
 	Paths time.Duration
 	// Hour is the retention of the hourly tables and docker_disk.
 	Hour time.Duration
-	// Events is the retention of events, incidents and deliveries.
+	// Events is the retention of events, incidents, deliveries and removed
+	// containers.
 	Events time.Duration
 }
 
@@ -53,6 +54,9 @@ func (s *Store) Retention(ctx context.Context, policy Retention, now time.Time) 
 	if err := s.deleteBefore(ctx, "events", "ts", now.Add(-policy.Events)); err != nil {
 		return err
 	}
+	if err := s.deleteRemovedContainers(ctx, now.Add(-policy.Events)); err != nil {
+		return err
+	}
 	if err := s.deleteBefore(ctx, "units", "last_seen", now.Add(-staleSubjectAfter)); err != nil {
 		return err
 	}
@@ -74,4 +78,19 @@ func (s *Store) deleteBefore(ctx context.Context, table, column string, cutoff t
 			return nil
 		}
 	}
+}
+
+// deleteRemovedContainers deletes the containers removed before cutoff. The
+// newest one of every slot stays: the next deploy of the slot is detected
+// against it.
+func (s *Store) deleteRemovedContainers(ctx context.Context, cutoff time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		delete from containers
+		where removed_at < $1 and docker_id not in (
+			select distinct on (slot_id) docker_id from containers
+			order by slot_id, created_at desc nulls last, docker_id
+		)`, cutoff); err != nil {
+		return fmt.Errorf("delete old containers: %w", err)
+	}
+	return nil
 }

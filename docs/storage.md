@@ -109,9 +109,9 @@ A baseline needs at least 3 qualifying days. Otherwise it is stored as missing, 
 | Minute tables | 14 days | `RAEDAR_RETENTION_MINUTE` |
 | `path_window` | 7 days | `RAEDAR_RETENTION_PATHS` |
 | Hourly tables and `docker_disk` | 400 days | `RAEDAR_RETENTION_HOUR` |
-| Events, incidents, deliveries | 400 days | `RAEDAR_RETENTION_EVENTS` |
+| Events, incidents, deliveries, removed containers | 400 days | `RAEDAR_RETENTION_EVENTS` |
 
-400 days keeps a full year of hourly data for heatmaps and trends, plus a margin for comparing with the same period last year. Cleanup runs once a day and deletes in batches to keep transactions short.
+400 days keeps a full year of hourly data for heatmaps and trends, plus a margin for comparing with the same period last year. The newest container of every slot is kept whatever its age, because the next deploy is detected against it. Cleanup runs once a day and deletes in batches to keep transactions short.
 
 ## Size
 
