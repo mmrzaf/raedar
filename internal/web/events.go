@@ -84,7 +84,7 @@ func (s *Server) eventsAPI(w http.ResponseWriter, request *http.Request) {
 		Title    string          `json:"title"`
 		App      string          `json:"app"`
 	}
-	var items []eventJSON
+	items := []eventJSON{}
 	for _, event := range events {
 		if appID != 0 && (event.AppID == nil || *event.AppID != appID) {
 			continue
@@ -114,7 +114,7 @@ func (s *Server) eventsAPI(w http.ResponseWriter, request *http.Request) {
 		Summary    string         `json:"summary"`
 		App        string         `json:"app"`
 	}
-	var incidentItems []incidentJSON
+	incidentItems := []incidentJSON{}
 	for _, incident := range incidents {
 		if appID != 0 && (incident.AppID == nil || *incident.AppID != appID) {
 			continue

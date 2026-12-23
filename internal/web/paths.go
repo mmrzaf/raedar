@@ -49,7 +49,7 @@ func (s *Server) baselineAPI(w http.ResponseWriter, request *http.Request) {
 		P95MS     *float64 `json:"p95_ms"`
 		DaysUsed  int      `json:"days_used"`
 	}
-	var entries []entry
+	entries := []entry{}
 	start := timeRange.From.In(s.cfg.Location).Truncate(time.Hour)
 	for at := start; at.Before(timeRange.To); at = at.Add(time.Hour) {
 		hour := at.In(s.cfg.Location).Hour()

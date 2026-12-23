@@ -171,7 +171,7 @@ const overviewEvents = 20
 func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	now := s.clock.Now()
 	model := s.model.Model()
-	data := &overviewData{HostName: s.cfg.HostName, Now: now, Version: s.version}
+	data := &overviewData{HostName: s.cfg.HostName, Now: now, Version: s.version, Incidents: []incidentView{}}
 	var err error
 	if data.Sources, err = s.sourceList(ctx); err != nil {
 		return nil, err
