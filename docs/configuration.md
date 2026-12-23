@@ -157,7 +157,7 @@ Off by default; see [data-sources.md](data-sources.md#active-checks).
 
 ## Labels
 
-Per-app behavior is set with container labels: `raedar.app`, `raedar.ignore`, `raedar.critical`, `raedar.alerts`, `raedar.latency.ignore`, `raedar.errors.min_rate`, `raedar.slow.min_p95` and `raedar.traefik`. They are described in [discovery.md](discovery.md#labels).
+Per-app behavior is set with container labels: `raedar.app`, `raedar.ignore`, `raedar.critical`, `raedar.alerts`, `raedar.latency.ignore`, `raedar.errors.min_rate`, `raedar.slow.min_p95`, `raedar.group`, `raedar.probe`, `raedar.probe.path`, `raedar.probe.expect` and `raedar.traefik`. They are described in [discovery.md](discovery.md#labels).
 
 ## Commands
 

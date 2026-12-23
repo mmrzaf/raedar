@@ -17,7 +17,7 @@ docker compose up -d
 docker compose exec raedar raedar check
 ```
 
-Add `-f compose.yaml -f compose.host.yaml` to every `docker compose` command to also read host disk usage and systemd (read-only mounts of `/` and the D-Bus socket). Skip it for the smallest install; those sources then show as unavailable in the UI instead of empty.
+Add `-f compose.yaml -f compose.host.yaml` to every `docker compose` command to also read host disk usage and systemd (read-only mounts of `/` and the D-Bus socket). Skip it for the smallest install; the UI then reports the host source as degraded, because it cannot read the disks, and has no units.
 
 ## Access control
 

@@ -27,13 +27,21 @@ internal/source/
   host/                  /proc and statfs
   systemd/               D-Bus reader
   tlscheck/              certificate checks
+  probe/                 active availability checks
+internal/sourcestatus/   source health, stored when it changes
 internal/aggregate/      minute buckets, latency histograms, path normalization
 internal/store/          PostgreSQL access, embedded migrations, rollups, baselines, retention
 internal/rules/          rule evaluation and incident lifecycle
 internal/notify/         channels (telegram, httpsms, webhook), grouping, retries, rate limits
 internal/digest/         daily digest
 internal/heartbeat/      sender and receiver
+internal/inbox/          Telegram commands
 internal/web/            handlers, JSON API, templates, static files
+internal/backoff/        retry delays
+internal/clock/          the clock tests replace
+internal/humanize/       durations, sizes and counts for people
+internal/memlimit/       GOMEMLIMIT from the container limit
+internal/testdb/         a schema per integration test
 docs/                    documentation
 ```
 

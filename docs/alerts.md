@@ -56,7 +56,7 @@ A warning that keeps resolving and reopening is subject to [flap suppression](no
 |---|---|---|---|
 | `container.crashed` | A container exits on its own with a non-zero exit code. One-shot. The message includes the exit code and whether the kernel killed it for running out of memory. | — | warning |
 | `container.restarting` | A slot's container crashed and was restarted at least `RAEDAR_CRASH_LOOP_CRASHES` (3) times in `RAEDAR_CRASH_LOOP_WINDOW` (10 min). Resolves after 10 minutes without a crash. | — | critical |
-| `container.stopped` | A slot's container crashed and is still not running 1 minute later (no restart policy, or the policy gave up). Resolves when the slot runs again. | 1 min | warning |
+| `container.stopped` | A slot's container crashed and is still not running 1 minute later (no restart policy, or the policy gave up). Resolves when the slot runs again or its container is removed. | 1 min | warning |
 | `container.unhealthy` | Docker reports the container as `unhealthy`. | 2 min | warning |
 | `container.memory` | The container's memory working set is at least `RAEDAR_MEMORY_LIMIT_WARN` (90 %) of its memory limit. Only containers with a limit. | 10 min | warning |
 

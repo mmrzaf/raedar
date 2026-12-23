@@ -37,7 +37,7 @@ Path normalization replaces numbers, UUIDs, long hex strings and token-like segm
 
 **The UI has no authentication.** It shows container logs, which can contain secrets, and the structure of everything running on the host. It must only be reachable through a Traefik router with an authentication middleware (basic auth, forward auth, or an IP allow-list for a trusted network). Never publish Raedar's port on the host.
 
-The UI is read-only: apart from the heartbeat receiver, every endpoint is `GET`, and none of them changes anything on the host, in Docker or in Raedar's configuration.
+The UI can add and remove silences, which refuses requests from other origins, and is otherwise read-only: every other endpoint except the heartbeat receiver is `GET`. Nothing changes anything on the host, in Docker or in Raedar's configuration.
 
 **The heartbeat receiver** (`/heartbeat/<name>`) can be routed without the authentication middleware so that peers can reach it. It accepts only names listed in `RAEDAR_HEARTBEAT_PEERS`, requires the bearer token `RAEDAR_HEARTBEAT_RECEIVE_TOKEN` (compared in constant time), and can do nothing except record that a peer is alive. It is rate-limited per peer.
 

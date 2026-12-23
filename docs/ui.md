@@ -97,12 +97,12 @@ The screen loads chart data from a small JSON API. It is meant for the UI; it is
 |---|---|
 | `GET /api/overview` | The status, host, apps, open incidents and recent events the screen shows. |
 | `GET /api/series?series=…&series=…&from=…&to=…&points=…` | Time series, one per `series` parameter (at most 20), as `[timestamp, value]` pairs with `null` for a bin without data; a rate or a percentile adds the number of requests it rests on, `[timestamp, value, requests]`. A series reference is `kind/subject/metric` with every part percent-escaped: `app/shop/p95`, `route/shop%40docker/requests`, `slot/12/cpu` (the subject of a slot is its ID), `host//load1`, `disk/%2F/used`. The kind `apps` combines several apps (comma-separated subject, at most 12): `apps/shop,blog/error_rate` sums requests, errors and bytes, merges latency histograms for percentiles, and adds `cpu`, `memory`, `net_rx`, `net_tx` over all their containers plus `containers` (running count, minute data only). Each answer carries its `unit`, `metric` and a `label`. A malformed reference or a metric the kind does not have is a `400`, an unknown app, route, slot or disk a `404`. |
-| `GET /api/baseline?route=…&from=…&to=…` | Baseline values for the range. |
+| `GET /api/baseline?route=…&from=…&to=…` | Baseline values for each hour of the range, which may be as long as hourly retention. |
 | `GET /api/paths?app=…&route=…&from=…&to=…` | Path statistics: method, pattern, requests, 4xx and 5xx counts, p50 and p95, summed over the app's routes for each method and pattern, most 5xx first and then busiest. |
 | `GET /api/events?app=…&kind=…&from=…&to=…` | Events and incidents. |
 | `GET /panel?…` and `GET /live` | HTML fragments of the screen: a panel for the same query as `/`, and the parts that refresh. |
 | `GET /api/patterns?series=…&weeks=…` | Heatmap, day profile and trend, with the series unit. Hours and days without data are `null`. |
-| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). |
+| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). `404` for a container that no longer exists. |
 | `GET /healthz` | `200` when the process is running and the database is reachable. Used by the container healthcheck. |
 
 Apart from the heartbeat receiver and the two silence forms (`POST /silences` and `POST /silences/{id}/delete`, which refuse requests from other origins), every endpoint is `GET`. Raedar has no endpoint that changes anything on the host.

@@ -4,6 +4,100 @@ All notable changes to Raedar are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- **A channel that cannot be reached is shown.** After 5 minutes it opens a
+  `raedar.source` warning under "Needs attention", like a failed source.
+- A digest missed while Raedar was down is sent at the next start of that day.
+- `AGENTS.md`, with the commands, decisions and traps of the repository.
+
+### Fixed
+
+Notifications:
+
+- **Messages name the app.** A route incident is titled with its app, as
+  documented (`shop — 5xx errors`) instead of the router, and the webhook's
+  `app`, which was always empty, is filled in. A name from
+  `RAEDAR_SUBJECT_NAMES` wins over the app.
+- A page that was cancelled or dropped as flapping comes back when its incident
+  becomes critical, and one whose channel was missing goes out once it is
+  configured again.
+- Telegram messages are plain text and cut at Telegram's limit, so a `<` or a
+  long message no longer makes Telegram refuse them. Only a real refusal by the
+  chat cancels a page.
+- A crash loop's message says the last exit code instead of "exit code
+  unknown", and the worst path of a route incident has its method
+  (`GET /v1/orders/:n`). The deploy in a message is the incident's own app's,
+  with versions.
+- `RAEDAR_NOTIFY_CRITICAL=none` works. A resolution that could not be sent for
+  a day is given up.
+- Telegram commands work when the phone capitalizes them, and `status` lists the
+  open incidents with the IDs `ack` takes.
+
+- **A warning that reopens and stays open pages.** Over the flap budget it was
+  never announced; now it is, once it has been open for 30 minutes.
+
+Docker:
+
+- **Crashes were lost while the event stream reconnected.** It now continues
+  after the last event.
+- A container that Docker fails to describe once is no longer recorded as
+  removed, and a deploy is recorded even when the database fails right after it.
+- A crash of a container that is removed at once is recorded.
+- When two apps define the same router, the route belongs to the running one.
+
+Rules and data:
+
+- `container.stopped` stays open while the container is down, and a certificate
+  incident stays open while the check fails.
+- A failing certificate check is repeated after 2 minutes, not after 6 hours,
+  and keeps what is known of the certificate.
+- systemd is read again after its bus restarts.
+- Raedar keeps its instance lock across a database restart instead of exiting.
+- One log line the database cannot store no longer blocks all the others.
+- Container and host samples keep to the minute, so charts have no random gaps.
+- CPU and network are unknown, not zero, in a container's first sample, so charts
+  no longer dip at every deploy and restart. `cpu` in the JSON API is `null`
+  then.
+- A disk incident steps down from critical only 2 points below the threshold.
+
+Screen:
+
+- Request charts end at the last written minute instead of dropping to zero in
+  the minute in progress.
+- Disk charts show the same percentage as the host strip and `df`.
+- Memory is shown against the limit only when every container has one.
+- The live log view keeps the newest 5,000 lines and stays where it is scrolled.
+- The host strip fits on one line with swap, and says "no failed units" on a
+  healthy host.
+- `/about` masks database passwords in every form of the URL.
+
+### Changed
+
+- `route.slow` is a warning for `raedar.critical` apps too, as documented.
+- Containers removed longer ago than `RAEDAR_RETENTION_EVENTS` are deleted,
+  except the newest of each slot.
+- `raedar check` opens the access log, asks Telegram whether the bot is
+  reachable, and warns about severities that reach no configured channel. It
+  used to call Telegram "ok" as soon as it was configured.
+- While Telegram cannot be reached, it is polled once a minute instead of every
+  5 seconds, and the outage is logged when it begins and ends.
+- A source's time on the screen is since when it has been in its state
+  (`since` in `/api/overview`, before `updated_at`).
+- Docker disk usage is read from the summary that Docker sends since API 1.52,
+  and from the older lists when there is none.
+- The `path` in the webhook details of a route incident includes the method.
+- The digest shows the direction of disk growth, forecasts with the space `df`
+  calls available, and counts open incidents with their length so far.
+- `/api/logs` answers `404` for a container Raedar does not know, and lists in
+  the JSON API are `[]` instead of `null` when empty.
+
+Migration `0003` lets the CPU and network columns of `slot_minute` and
+`slot_hour` be empty. It changes no data and needs no rewrite of the tables. No
+configuration variable or label changes.
+
 ## [1.1.0] - 2026-12-17
 
 ### Changed
