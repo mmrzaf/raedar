@@ -133,20 +133,6 @@ func (s *Store) Deliveries(ctx context.Context, incidentID int64) ([]Delivery, e
 	return deliveries, nil
 }
 
-// AppDayStats is one app's request and latency data over a day.
-type AppDayStats struct {
-	// AppID is the app.
-	AppID int64
-	// Name is the app name.
-	Name string
-	// Requests counts the requests.
-	Requests int64
-	// S5xx counts the failing responses.
-	S5xx int64
-	// Latency is the summed latency histogram.
-	Latency Histogram
-}
-
 // TelegramMessageDeliveries returns the deliveries carried by one Telegram
 // message, oldest first. A reply to a paged message uses it to find the
 // incidents the message announced; a grouped message returns one row per
@@ -172,59 +158,6 @@ func (s *Store) TelegramMessageDeliveries(ctx context.Context, chatID, messageID
 		return nil, fmt.Errorf("read telegram message deliveries: %w", err)
 	}
 	return deliveries, nil
-}
-
-// AppDayStats sums the hourly data of every app over a time range.
-func (s *Store) AppDayStats(ctx context.Context, from, to time.Time) ([]AppDayStats, error) {
-	rows, err := s.pool.Query(ctx, `
-		select a.id, a.name, sum(rh.requests), sum(rh.s5xx), raedar_hist_sum(rh.latency)
-		from route_hour rh
-		join routes r on r.id = rh.route_id
-		join apps a on a.id = r.app_id
-		where rh.ts >= $1 and rh.ts < $2
-		group by a.id, a.name`, from, to)
-	if err != nil {
-		return nil, fmt.Errorf("read app day stats: %w", err)
-	}
-	defer rows.Close()
-	var stats []AppDayStats
-	for rows.Next() {
-		var (
-			entry     AppDayStats
-			histogram []int32
-		)
-		if err := rows.Scan(&entry.AppID, &entry.Name, &entry.Requests, &entry.S5xx, &histogram); err != nil {
-			return nil, fmt.Errorf("scan app day stats: %w", err)
-		}
-		if entry.Latency, err = LoadHistogram(histogram); err != nil {
-			return nil, fmt.Errorf("read app day stats: %w", err)
-		}
-		stats = append(stats, entry)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read app day stats: %w", err)
-	}
-	return stats, nil
-}
-
-// DockerDiskLatest returns the newest Docker disk usage report, or nil when
-// there is none.
-func (s *Store) DockerDiskLatest(ctx context.Context) (*DockerDisk, error) {
-	var usage DockerDisk
-	var images, imagesReclaimable, buildCache, volumes, containers int64
-	err := s.pool.QueryRow(ctx, `
-		select ts, images_bytes, images_reclaimable_bytes, build_cache_bytes, volumes_bytes, containers_bytes
-		from docker_disk order by ts desc limit 1`).Scan(&usage.TS, &images, &imagesReclaimable, &buildCache,
-		&volumes, &containers)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read Docker disk usage: %w", err)
-	}
-	usage.ImagesBytes, usage.ImagesReclaimableBytes = images, imagesReclaimable
-	usage.BuildCacheBytes, usage.VolumesBytes, usage.ContainersBytes = buildCache, volumes, containers
-	return &usage, nil
 }
 
 // DeliveryRow is one delivery joined with the incident it belongs to, for
