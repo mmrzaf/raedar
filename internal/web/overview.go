@@ -278,7 +278,10 @@ func (s *Server) hostView(ctx context.Context, now time.Time) (*hostView, error)
 		view.Disks = append(view.Disks, diskOf(name, disks[name]))
 	}
 	usage, err := s.store.DockerDiskLatest(ctx)
-	if err == nil && usage != nil {
+	if err != nil {
+		return nil, err
+	}
+	if usage != nil {
 		view.Docker = &dockerDiskView{
 			Images: usage.ImagesBytes, Reclaimable: usage.ImagesReclaimableBytes,
 			BuildCache: usage.BuildCacheBytes, Volumes: usage.VolumesBytes, Layers: usage.ContainersBytes,
@@ -306,15 +309,15 @@ func summarize(incidents []incidentView, apps []appView, down []sourceView) summ
 			warnings++
 		}
 	}
-	detail := plural(len(apps), "app") + " monitored"
+	detail := humanize.Plural(len(apps), "app") + " monitored"
 	if len(down) > 0 {
 		detail = "Raedar is not collecting everything · " + detail
 	}
 	switch {
 	case critical > 0:
-		return summaryView{State: healthCritical, Title: plural(critical, "critical incident") + " open", Detail: detail}
+		return summaryView{State: healthCritical, Title: humanize.Plural(critical, "critical incident") + " open", Detail: detail}
 	case warnings > 0:
-		return summaryView{State: healthWarning, Title: plural(warnings, "incident") + " open", Detail: detail}
+		return summaryView{State: healthWarning, Title: humanize.Plural(warnings, "incident") + " open", Detail: detail}
 	}
 	var attention []string
 	for _, app := range apps {
