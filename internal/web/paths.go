@@ -28,6 +28,10 @@ func (s *Server) baselineAPI(w http.ResponseWriter, request *http.Request) {
 		badRequest(w, err.Error())
 		return
 	}
+	if timeRange.To.Sub(timeRange.From) > s.cfg.Retention.Hour {
+		badRequest(w, "the range is longer than the hourly data is kept")
+		return
+	}
 	baselines, err := s.store.Baselines(request.Context())
 	if err != nil {
 		http.Error(w, "cannot read the baselines", http.StatusInternalServerError)

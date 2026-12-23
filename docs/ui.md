@@ -34,7 +34,7 @@ The rows, the top line and the alerts column refresh every 30 seconds without to
 
 Clicking the host strip or an app row opens its panel under it; clicking the row again, or Close, folds it. One panel is open at a time. A panel has views, chosen by the tabs at its top, and a time range: presets (1 h, 6 h, 24 h, 7 d, 14 d, 90 d), or drag across any chart to zoom.
 
-Which panel is open, in which view and over which range is the page's URL, such as `/?app=shop&range=24h` or `/?host=1&view=patterns`. A link, a reload and the back button land on the same state. An incident link, `/?incident=812`, opens the incident's app (or the host, for an incident without one) over the hour around it, with the incident at the head of the panel: rule, subject, when it opened, how long it lasted or has been open, whether it was acknowledged, and, folded, its details, the page state per channel and its deliveries. The links in Telegram, ntfy and webhook messages have this form.
+Which panel is open, in which view and over which range is the page's URL, such as `/?app=shop&range=24h` or `/?host=1&view=patterns`. A link, a reload and the back button land on the same state. An incident link, `/?incident=812`, opens the incident's app (or the host, for an incident without one) over the hour around it, with the incident at the head of the panel: rule, subject, when it opened, how long it lasted or has been open, whether it was acknowledged, and, folded, its details, the page state per channel and its deliveries. The links in Telegram and webhook messages have this form.
 
 ### App: Now
 
