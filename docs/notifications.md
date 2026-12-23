@@ -16,13 +16,15 @@ Raedar delivers incident messages and the daily digest through three kinds of ch
 | `RAEDAR_NOTIFY_CRITICAL` | every configured channel |
 | `RAEDAR_DIGEST_CHANNELS` | `telegram,webhook` (those that are configured) |
 
-Warnings are recorded and included in the daily digest but do not page by default. Set `RAEDAR_NOTIFY_WARNING` to channels when you want warning pages too. `none` is also accepted explicitly to disable a route's pages.
+Warnings are recorded and included in the daily digest but do not page by default. Set `RAEDAR_NOTIFY_WARNING` to channels when you want warning pages too. `none` turns the pages of a severity off; with `RAEDAR_NOTIFY_CRITICAL=none`, `raedar check` warns that nothing pages.
+
+The digest is sent once a day at `RAEDAR_DIGEST_AT`. When Raedar was down at that time, it is sent at the next start of the same day.
 
 A resolution goes to the same channels the incident's opening message went to. With the defaults, SMS is used only for critical incidents and never for the digest.
 
 ## Flapping
 
-A subject that opens repeatedly can flood a channel even when its opening pages are in the pager cooldown. `RAEDAR_FLAP_WINDOW` (1 hour) and `RAEDAR_FLAP_MAX_PAGES` (1) limit how many **announced** episodes a (rule, subject) may produce in that window. A page that was never sent, because a deploy silence or quiet hours held it, does not consume the budget. Critical incidents bypass the budget, so a crash loop is never lost because an earlier warning used the last slot. Later warning opens are recorded as `dropped` deliveries and cancelled. Once the subject stays quiet for the window, the next page goes out normally. Set the window to `0` to disable flap suppression.
+A subject that opens repeatedly can flood a channel even when its opening pages are in the pager cooldown. `RAEDAR_FLAP_WINDOW` (1 hour) and `RAEDAR_FLAP_MAX_PAGES` (1) limit how many **announced** episodes a (rule, subject) may produce in that window. A page that was never sent, because a deploy silence or quiet hours held it, does not consume the budget. Critical incidents bypass the budget, so a crash loop is never lost because an earlier warning used the last slot. A later warning is held: when it resolves within 30 minutes it was a flap, and its page is cancelled; when it is still open after 30 minutes it is announced. One-shot events such as a single crash cannot last, so they are recorded as `dropped`. Once the subject stays quiet for the window, the next page goes out normally. Set the window to `0` to disable flap suppression.
 
 ## Telegram
 

@@ -264,3 +264,13 @@ func (s *Store) RecentDeliveries(ctx context.Context, limit int) ([]DeliveryRow,
 	}
 	return out, nil
 }
+
+// LastDigestAt returns when the newest digest was sent or tried; nil when there
+// was none.
+func (s *Store) LastDigestAt(ctx context.Context) (*time.Time, error) {
+	var last *time.Time
+	if err := s.pool.QueryRow(ctx, `select max(created_at) from deliveries where kind = $1`, DeliveryDigest).Scan(&last); err != nil {
+		return nil, fmt.Errorf("read the last digest: %w", err)
+	}
+	return last, nil
+}

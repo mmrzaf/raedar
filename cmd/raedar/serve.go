@@ -318,7 +318,11 @@ func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logge
 	nextRetention := nextTimeOfDay(now, cfg.Location, maintenanceHour, 0)
 	var nextDigest time.Time
 	if cfg.Notify.DigestAt != nil {
-		nextDigest = nextTimeOfDay(now, cfg.Location, cfg.Notify.DigestAt.Hour, cfg.Notify.DigestAt.Minute)
+		last, err := st.LastDigestAt(ctx)
+		if err != nil {
+			logger.Error("last digest unknown", slog.String("error", err.Error()))
+		}
+		nextDigest = firstDigest(now, cfg.Location, *cfg.Notify.DigestAt, last)
 	}
 	for {
 		wait := nextRollup.Sub(now)
@@ -393,6 +397,20 @@ func nextRollupTime(now time.Time, location *time.Location) time.Time {
 	next := store.TruncateLocalHour(now, location).Add(5 * time.Minute)
 	if !next.After(now) {
 		next = next.Add(time.Hour)
+	}
+	return next
+}
+
+// firstDigest returns when the first digest after a start is due: at once when
+// today's was missed while Raedar was down, otherwise at the next digest time.
+// last is the newest digest; without one Raedar is new here and missed nothing.
+func firstDigest(now time.Time, location *time.Location, at config.TimeOfDay, last *time.Time) time.Time {
+	local := now.In(location)
+	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
+	next := nextTimeOfDay(now, location, at.Hour, at.Minute)
+	passedToday := !next.Before(today.AddDate(0, 0, 1))
+	if passedToday && last != nil && last.Before(today) {
+		return now
 	}
 	return next
 }
