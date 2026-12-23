@@ -331,7 +331,7 @@ func TestSMSLength(t *testing.T) {
 	incident := store.Incident{
 		ID: 1, Rule: "route.errors", Subject: "shop@docker", Severity: "critical",
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
-		Details: []byte(`{"rate":0.064,"baseline":0.002,"app":"a-very-long-application-name-that-goes-on-and-on-and-on"}`),
+		App: "a-very-long-application-name-that-goes-on-and-on-and-on", Details: []byte(`{"rate":0.064,"baseline":0.002}`),
 	}
 	text := f.smsText(group{kind: "opened", incidents: []store.Incident{incident}, reopened: map[int64]bool{}})
 	if len(text) > maxSMS {
@@ -347,7 +347,7 @@ func TestSMSFormat(t *testing.T) {
 	down := store.Incident{
 		ID: 1, Rule: "route.down", Subject: "shop@docker", Severity: "critical",
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "no backend for requests",
-		Details: []byte(`{"requests":100,"no_backend":63,"app":"shop"}`),
+		App: "shop", Details: []byte(`{"requests":100,"no_backend":63}`),
 	}
 	text := f.smsText(group{kind: "opened", incidents: []store.Incident{down}, reopened: map[int64]bool{}})
 	want := "RAEDAR host-1 CRITICAL shop: no backend for 63% of requests since 14:32"
@@ -368,7 +368,7 @@ func TestTelegramBlockFormat(t *testing.T) {
 	incident := store.Incident{
 		ID: 812, Rule: "route.errors", Subject: "shop@docker", Severity: "warning",
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
-		Details: []byte(`{"rate":0.064,"baseline":0.002,"requests":1840,"errors":118,"path":"POST /api/checkout","app":"shop"}`),
+		App: "shop", Details: []byte(`{"rate":0.064,"baseline":0.002,"requests":1840,"errors":118,"path":"POST /api/checkout"}`),
 	}
 	text := f.text(group{kind: "opened", incidents: []store.Incident{incident}, reopened: map[int64]bool{}})
 	for _, want := range []string{
@@ -399,7 +399,7 @@ func TestTelegramRouteDownFormat(t *testing.T) {
 	incident := store.Incident{
 		ID: 1, Rule: "route.down", Subject: "shop@docker", Severity: "critical",
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "no healthy backend",
-		Details: []byte(`{"requests":20,"no_backend":20,"domains":["shop.example.com"],"app":"shop"}`),
+		App: "shop", Details: []byte(`{"requests":20,"no_backend":20,"domains":["shop.example.com"]}`),
 	}
 	text := f.text(group{kind: "opened", incidents: []store.Incident{incident}, reopened: map[int64]bool{}})
 	for _, want := range []string{
@@ -450,7 +450,7 @@ func TestWebhookDocument(t *testing.T) {
 	incident := store.Incident{
 		ID: 812, Rule: "route.errors", Subject: "shop@docker", Severity: "warning",
 		OpenedAt: time.Date(2026, 10, 19, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
-		Details: []byte(`{"rate":0.064,"baseline":0.002,"requests":1840,"errors":118,"app":"shop"}`),
+		App: "shop", Details: []byte(`{"rate":0.064,"baseline":0.002,"requests":1840,"errors":118}`),
 	}
 	document := f.document(group{kind: "opened", incidents: []store.Incident{incident}, reopened: map[int64]bool{}})
 	var body struct {
@@ -497,5 +497,41 @@ func TestWebhookDocument(t *testing.T) {
 	}
 	if entry.Details["requests"] != float64(1840) {
 		t.Errorf("details = %v, want the rule's details", entry.Details)
+	}
+}
+
+func TestMessagesSayEachFactOnce(t *testing.T) {
+	f := formatter{host: "host-1", location: time.UTC}
+	for rule, test := range map[string]struct{ details, fact string }{
+		"container.crashed":    {`{"exit_code":137,"oom":true}`, "exit code 137"},
+		"container.restarting": {`{"crashes":3,"last_exit_code":1,"oom":true}`, "last exit code 1, out of memory"},
+		"container.stopped":    {`{"exit_code":1}`, "exit code 1"},
+		"host.unit_failed":     {`{"result":"exit-code","exit_status":2}`, "exit-code"},
+		"host.disk":            {`{"usage":0.91,"avail_bytes":1073741824,"growth_bytes_per_day":5}`, "1.0 GB"},
+		"host.disk_forecast":   {`{"days_until_full":2,"avail_bytes":1073741824,"growth_bytes_per_day":536870912}`, "512.0 MB"},
+	} {
+		incident := store.Incident{ID: 1, Rule: rule, Subject: "web", Severity: "warning", Summary: "something", Details: []byte(test.details)}
+		text := f.text(group{kind: store.DeliveryOpened, incidents: []store.Incident{incident}})
+		if got := strings.Count(text, test.fact); got != 1 {
+			t.Errorf("%s: %q appears %d times in %q, want once", rule, test.fact, got, text)
+		}
+	}
+}
+
+func TestSMSGroupFormat(t *testing.T) {
+	f := formatter{host: "host-1", location: time.UTC}
+	resolvedAt := time.Date(2026, 10, 18, 15, 0, 0, 0, time.UTC)
+	incidents := []store.Incident{
+		{ID: 1, Rule: "route.slow", Subject: "blog@docker", Severity: "warning", ResolvedAt: &resolvedAt, App: "blog"},
+		{ID: 2, Rule: "route.down", Subject: "shop@docker", Severity: "critical", ResolvedAt: &resolvedAt, App: "shop"},
+		{ID: 3, Rule: "route.slow", Subject: "wiki@docker", Severity: "warning", ResolvedAt: &resolvedAt, App: "wiki"},
+	}
+	for kind, want := range map[store.DeliveryKind]string{
+		store.DeliveryOpened:   "RAEDAR host-1 CRITICAL 3 problems: shop down, blog slow, +1",
+		store.DeliveryResolved: "RAEDAR host-1 RESOLVED 3 incidents: shop down, blog slow, +1",
+	} {
+		if got := f.smsText(group{kind: kind, incidents: incidents}); got != want {
+			t.Errorf("%s SMS = %q, want %q", kind, got, want)
+		}
 	}
 }

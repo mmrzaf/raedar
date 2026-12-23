@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"sort"
 	"strings"
@@ -182,7 +181,7 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 	for _, incident := range open {
 		view := incidentView{
 			ID: incident.ID, Rule: incident.Rule, Subject: s.cfg.SubjectNames.Display(incident.Subject),
-			App: s.incidentApp(incident), Severity: incident.Severity, Summary: incident.Summary,
+			App: incident.App, Severity: incident.Severity, Summary: incident.Summary,
 			OpenedAt: incident.OpenedAt, Duration: now.Sub(incident.OpenedAt),
 		}
 		if source, ok := sources[incident.Subject]; ok && incident.Rule == rules.RuleSourceFailed {
@@ -237,23 +236,6 @@ func (s *Server) appName(model *discovery.Model, id int64) string {
 		}
 	}
 	return ""
-}
-
-// incidentApp returns the app name an incident's details carry. Raedar writes
-// the details itself, so details it cannot read are a bug: logged, and the
-// incident shown without an app.
-func (s *Server) incidentApp(incident store.Incident) string {
-	if len(incident.Details) == 0 {
-		return ""
-	}
-	var details struct {
-		App string `json:"app"`
-	}
-	if err := json.Unmarshal(incident.Details, &details); err != nil {
-		s.logger.Warn("read incident details", "incident", incident.ID, "error", err)
-		return ""
-	}
-	return details.App
 }
 
 // hostView gathers the host strip.

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -153,9 +154,7 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		host:      cfg.HostName,
 		publicURL: cfg.PublicURL,
 		location:  cfg.Location,
-	}
-	if !cfg.SubjectNames.Empty() {
-		notifier.formatter.names = cfg.SubjectNames.Display
+		names:     cfg.SubjectNames,
 	}
 	notifier.gate = &Gate{
 		Store:          st,
@@ -380,33 +379,43 @@ func (n *Notifier) SendReply(ctx context.Context, chatID int64, text string) err
 	return channel.SendReply(ctx, strconv.FormatInt(chatID, 10), text)
 }
 
-// deployContexts returns the deploy context of the incidents' apps.
+// deployContexts returns, by incident ID, the newest deploy of the incident's
+// own app in the half hour before it opened.
 func (n *Notifier) deployContexts(ctx context.Context, g *group) map[int64]deployContext {
 	deploys := make(map[int64]deployContext)
 	for _, incident := range g.incidents {
-		if incident.AppID == nil || g.kind == "resolved" {
+		if incident.AppID == nil || g.kind == store.DeliveryResolved {
 			continue
 		}
 		events, err := n.store.Events(ctx, store.EventDeploy, incident.OpenedAt.Add(-30*time.Minute), incident.OpenedAt)
-		if err != nil || len(events) == 0 {
+		if err != nil {
+			n.logger.Warn("read deploys for a message", slog.Int64("incident", incident.ID), slog.String("error", err.Error()))
+			continue
+		}
+		events = slices.DeleteFunc(events, func(event store.Event) bool {
+			return event.AppID == nil || *event.AppID != *incident.AppID
+		})
+		if len(events) == 0 {
 			continue
 		}
 		event := events[len(events)-1]
 		payload := struct {
 			Changes []struct {
-				NewImage string `json:"new_image"`
-				Service  string `json:"service"`
+				OldImage   string `json:"old_image"`
+				NewImage   string `json:"new_image"`
+				OldImageID string `json:"old_image_id"`
+				NewImageID string `json:"new_image_id"`
 			} `json:"changes"`
 		}{}
 		if err := json.Unmarshal(event.Data, &payload); err != nil || len(payload.Changes) == 0 {
 			continue
 		}
-		app := n.appName(incident.AppID)
 		first := payload.Changes[0]
-		deploys[*incident.AppID] = deployContext{
-			app:     app,
-			from:    first.Service,
-			to:      first.NewImage,
+		from, to := imageChange(first.OldImage, first.NewImage, first.OldImageID, first.NewImageID)
+		deploys[incident.ID] = deployContext{
+			app:     n.appName(incident.AppID),
+			from:    from,
+			to:      to,
 			minutes: int(incident.OpenedAt.Sub(event.TS).Round(time.Minute) / time.Minute),
 		}
 	}
@@ -418,11 +427,7 @@ func (n *Notifier) appName(id *int64) string {
 	if id == nil || n.model == nil {
 		return ""
 	}
-	model := n.model.Model()
-	if model == nil {
-		return ""
-	}
-	for _, app := range model.Apps {
+	for _, app := range n.model.Model().Apps {
 		if app.ID == *id {
 			return app.Name
 		}

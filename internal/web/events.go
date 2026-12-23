@@ -2,7 +2,6 @@ package web
 
 import (
 	"net/http"
-	"sort"
 	"strings"
 	"time"
 
@@ -125,25 +124,9 @@ func (s *Server) eventsAPI(w http.ResponseWriter, request *http.Request) {
 		}
 		incidentItems = append(incidentItems, incidentJSON{ID: incident.ID, Rule: incident.Rule,
 			Subject: s.cfg.SubjectNames.Display(incident.Subject), Severity: incident.Severity, OpenedAt: incident.OpenedAt,
-			ResolvedAt: incident.ResolvedAt, Summary: incident.Summary, App: s.incidentApp(incident)})
+			ResolvedAt: incident.ResolvedAt, Summary: incident.Summary, App: incident.App})
 	}
 	writeJSON(w, map[string]any{"events": items, "incidents": incidentItems})
-}
-
-// eventKinds returns the kinds present in events, sorted, so the filter offers
-// exactly what the range contains.
-func eventKinds(events []eventView) []string {
-	seen := make(map[string]bool)
-	var kinds []string
-	for _, event := range events {
-		kind := string(event.Kind)
-		if !seen[kind] {
-			seen[kind] = true
-			kinds = append(kinds, kind)
-		}
-	}
-	sort.Strings(kinds)
-	return kinds
 }
 
 // eventsForApp returns the events of an app, or of every app.

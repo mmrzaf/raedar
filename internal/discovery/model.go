@@ -11,6 +11,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/docker"
+	"github.com/mmrzaf/raedar/internal/store"
 )
 
 // Model is a consistent view of the host: its apps, slots, containers and
@@ -209,6 +210,20 @@ func DisplaySubject(name string) string {
 		return "Unrouted traffic"
 	}
 	return name
+}
+
+// IncidentName returns the name of what an incident is about, for messages: the
+// configured name of the subject, the app of a route, or the subject itself. The
+// subjects of containers, disks, units and certificates name them already.
+func IncidentName(incident store.Incident, names config.SubjectNames) string {
+	if name := names.Display(incident.Subject); name != "" && name != incident.Subject {
+		return name
+	}
+	route := strings.HasPrefix(incident.Rule, "route.") || strings.HasPrefix(incident.Rule, "probe.")
+	if route && incident.App != "" {
+		return incident.App
+	}
+	return DisplaySubject(incident.Subject)
 }
 
 // build assembles a model from inspected containers.

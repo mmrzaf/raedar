@@ -1,14 +1,20 @@
 package notify
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
+	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/humanize"
+	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -21,6 +27,9 @@ const (
 
 // maxSMS is the longest SMS message.
 const maxSMS = 160
+
+// maxTelegram is the longest Telegram message, in UTF-16 code units.
+const maxTelegram = 4096
 
 // maxGroup is the number of incidents one message lists.
 const maxGroup = 5
@@ -37,37 +46,14 @@ type group struct {
 
 // sorted returns the incidents ordered by severity, then by opening time.
 func (g group) sorted() []store.Incident {
-	incidents := append([]store.Incident(nil), g.incidents...)
-	sortIncidents(incidents)
-	return incidents
-}
-
-// sortIncidents orders the incidents by severity, then by opening time.
-func sortIncidents(incidents []store.Incident) {
-	for i := 1; i < len(incidents); i++ {
-		for j := i; j > 0; j-- {
-			if !incidentBefore(incidents[j], incidents[j-1]) {
-				break
-			}
-			incidents[j], incidents[j-1] = incidents[j-1], incidents[j]
+	incidents := slices.Clone(g.incidents)
+	slices.SortStableFunc(incidents, func(a, b store.Incident) int {
+		if order := cmp.Compare(severityLevel(b.Severity), severityLevel(a.Severity)); order != 0 {
+			return order
 		}
-	}
-}
-
-// incidentBefore reports whether a comes before b.
-func incidentBefore(a, b store.Incident) bool {
-	if severityRank(a.Severity) != severityRank(b.Severity) {
-		return severityRank(a.Severity) < severityRank(b.Severity)
-	}
-	return a.OpenedAt.Before(b.OpenedAt)
-}
-
-// severityRank orders severities, critical first.
-func severityRank(severity store.Severity) int {
-	if severity == store.SeverityCritical {
-		return 0
-	}
-	return 1
+		return a.OpenedAt.Compare(b.OpenedAt)
+	})
+	return incidents
 }
 
 // document is the webhook JSON body.
@@ -105,28 +91,17 @@ type formatter struct {
 	publicURL string
 	// location is the time zone of the displayed times.
 	location *time.Location
-	// deploys holds the deploy context of an app.
+	// deploys holds the deploy that preceded an incident, by incident ID.
 	deploys map[int64]deployContext
 	// names renames an incident subject for display.
-	names func(string) string
+	names config.SubjectNames
 	// now is the time the message is built at.
 	now time.Time
 }
 
-// subjectName returns the display name of an incident: the app name when
-// the incident has one, otherwise the configured subject name or the
-// subject itself.
+// subjectName returns the display name of what an incident is about.
 func (f formatter) subjectName(incident store.Incident) string {
-	if name := incidentApp(incident); name != "" {
-		return name
-	}
-	subject := incident.Subject
-	if f.names != nil {
-		if name := f.names(subject); name != "" && name != subject {
-			return name
-		}
-	}
-	return discovery.DisplaySubject(subject)
+	return discovery.IncidentName(incident, f.names)
 }
 
 // deployContext describes the deploy that preceded an incident.
@@ -135,6 +110,35 @@ type deployContext struct {
 	from    string
 	to      string
 	minutes int
+}
+
+// String returns the deploy as messages show it.
+func (d deployContext) String() string {
+	return fmt.Sprintf("%d min after deploy %s %s → %s", d.minutes, d.app, d.from, d.to)
+}
+
+// imageChange names the two sides of an image change as briefly as they can be
+// told apart: the tags of the same image, the IDs of a rebuilt tag, or both
+// references.
+func imageChange(oldImage, newImage, oldID, newID string) (from, to string) {
+	if oldImage == newImage {
+		return oldID, newID
+	}
+	oldName, oldTag := splitImage(oldImage)
+	newName, newTag := splitImage(newImage)
+	if oldName == newName && oldTag != "" && newTag != "" {
+		return oldTag, newTag
+	}
+	return oldImage, newImage
+}
+
+// splitImage separates the tag of an image reference from its name. The colon
+// of a registry port is part of the name.
+func splitImage(ref string) (name, tag string) {
+	if colon := strings.LastIndexByte(ref, ':'); colon > strings.LastIndexByte(ref, '/') {
+		return ref[:colon], ref[colon+1:]
+	}
+	return ref, ""
 }
 
 // text returns the Telegram text of a group.
@@ -160,7 +164,7 @@ func (f formatter) block(incident store.Incident, kind store.DeliveryKind, reope
 		header += " (again)"
 	}
 	if kind == store.DeliveryResolved {
-		return header + " resolved after " + durationText(incidentDuration(incident))
+		return header + " resolved after " + humanize.Duration(incidentDuration(incident))
 	}
 	var lines []string
 	lines = append(lines, header)
@@ -168,8 +172,8 @@ func (f formatter) block(incident store.Incident, kind store.DeliveryKind, reope
 		lines = append(lines, summary)
 	}
 	since := "since " + f.clock(incident.OpenedAt)
-	if deploy, ok := f.deploys[appIDOf(incident)]; ok && kind != store.DeliveryResolved {
-		since += fmt.Sprintf(" · %d min after deploy %s %s → %s", deploy.minutes, deploy.app, deploy.from, deploy.to)
+	if deploy, ok := f.deploys[incident.ID]; ok {
+		since += " · " + deploy.String()
 	}
 	lines = append(lines, since)
 	lines = append(lines, contextLines(incident)...)
@@ -205,45 +209,6 @@ func incidentDuration(incident store.Incident) time.Duration {
 		return 0
 	}
 	return incident.ResolvedAt.Sub(incident.OpenedAt)
-}
-
-// durationText returns a compact duration such as "18 min" or "2 h 5 min".
-func durationText(d time.Duration) string {
-	if d < time.Minute {
-		return "less than a minute"
-	}
-	minutes := int(d.Round(time.Minute) / time.Minute)
-	if minutes >= 24*60 {
-		days := minutes / (24 * 60)
-		hours := (minutes - days*24*60) / 60
-		if hours == 0 {
-			return fmt.Sprintf("%d d", days)
-		}
-		return fmt.Sprintf("%d d %d h", days, hours)
-	}
-	hours := minutes / 60
-	minutes -= hours * 60
-	switch {
-	case hours == 0:
-		return fmt.Sprintf("%d min", minutes)
-	case minutes == 0:
-		return fmt.Sprintf("%d h", hours)
-	default:
-		return fmt.Sprintf("%d h %d min", hours, minutes)
-	}
-}
-
-// incidentApp returns the app name of an incident from its details.
-func incidentApp(incident store.Incident) string {
-	return stringDetail(incident, "app")
-}
-
-// appIDOf returns the app ID of an incident, 0 when it has none.
-func appIDOf(incident store.Incident) int64 {
-	if incident.AppID == nil {
-		return 0
-	}
-	return *incident.AppID
 }
 
 // incidentSummary returns the numeric line of an incident.
@@ -321,12 +286,16 @@ func incidentSummary(incident store.Incident) string {
 	case "peer.silent":
 		return "no heartbeat received"
 	case "raedar.source":
+		if sourcestatus.IsChannel(incident.Subject) {
+			return "messages through it do not arrive"
+		}
 		return "source is failing (" + stringDetail(incident, "status") + ")"
 	}
 	return ""
 }
 
-// contextLines returns the context lines of an incident.
+// contextLines returns the context lines of an incident: what the summary line
+// does not say already.
 func contextLines(incident store.Incident) []string {
 	details := decodeDetails(incident)
 	switch incident.Rule {
@@ -348,20 +317,15 @@ func contextLines(incident store.Incident) []string {
 			lines = append(lines, fmt.Sprintf("slowest: %s (%s)", path, milliseconds(details["path_p95_ms"])))
 		}
 		return lines
-	case "container.crashed", "container.restarting", "container.stopped":
+	case "container.restarting":
 		return []string{exitText(details)}
-	case "host.disk", "host.disk_forecast":
-		var lines []string
+	case "host.disk":
 		if growth, ok := number(details["growth_bytes_per_day"]); ok && growth > 0 {
-			lines = append(lines, fmt.Sprintf("grown %s in 24 hours", bytesText(growth)))
+			return []string{fmt.Sprintf("grown %s in 24 hours", bytesText(growth))}
 		}
+	case "host.disk_forecast":
 		if avail, ok := number(details["avail_bytes"]); ok {
-			lines = append(lines, "free "+bytesText(avail))
-		}
-		return lines
-	case "host.unit_failed":
-		if result, ok := details["result"].(string); ok && result != "" {
-			return []string{"result: " + result}
+			return []string{"free " + bytesText(avail)}
 		}
 	case "cert.expiry", "cert.invalid":
 		var lines []string
@@ -381,6 +345,8 @@ func exitText(details map[string]any) string {
 	line := "exit code unknown"
 	if exit, ok := number(details["exit_code"]); ok {
 		line = fmt.Sprintf("exit code %d", int(exit))
+	} else if exit, ok := number(details["last_exit_code"]); ok {
+		line = fmt.Sprintf("last exit code %d", int(exit))
 	}
 	if oom, ok := details["oom"].(bool); ok && oom {
 		line += ", out of memory"
@@ -407,29 +373,21 @@ func (f formatter) smsText(g group) string {
 			text = fmt.Sprintf("RAEDAR %s %s %s: %s since %s", f.host, severity, name, summary, f.clock(incident.OpenedAt))
 		}
 	default:
-		severity := "WARNING"
-		for _, incident := range incidents {
-			if incident.Severity == store.SeverityCritical {
-				severity = "CRITICAL"
-				break
-			}
-		}
 		var names []string
-		limit := len(incidents)
-		if limit > 2 {
-			limit = 2
-		}
+		limit := min(len(incidents), 2)
 		for _, incident := range incidents[:limit] {
 			names = append(names, f.subjectName(incident)+" "+shortRule(incident.Rule))
 		}
 		if remaining := len(incidents) - limit; remaining > 0 {
 			names = append(names, fmt.Sprintf("+%d", remaining))
 		}
+		// The incidents are sorted, so the first has the highest severity.
+		what := strings.ToUpper(string(incidents[0].Severity))
 		noun := "problems"
 		if g.kind == store.DeliveryResolved {
-			noun = "resolved"
+			what, noun = "RESOLVED", "incidents"
 		}
-		text = fmt.Sprintf("RAEDAR %s %s %d %s: %s", f.host, severity, len(incidents), noun, strings.Join(names, ", "))
+		text = fmt.Sprintf("RAEDAR %s %s %d %s: %s", f.host, what, len(incidents), noun, strings.Join(names, ", "))
 	}
 	return truncateSMS(text)
 }
@@ -478,6 +436,9 @@ func smsSummary(incident store.Incident) string {
 	case "peer.silent":
 		return "peer silent"
 	case "raedar.source":
+		if sourcestatus.IsChannel(incident.Subject) {
+			return "channel cannot be reached"
+		}
 		return "source failing"
 	}
 	return incident.Summary
@@ -538,6 +499,29 @@ func truncateSMS(text string) string {
 	return string(runes)
 }
 
+// truncateTelegram cuts a message to the length Telegram accepts, at the end
+// of a line when there is one to cut at.
+func truncateTelegram(text string) string {
+	const mark = "\n…"
+	units, cut, line := 0, 0, 0
+	for i, r := range text {
+		if units <= maxTelegram-len(mark) {
+			cut = i
+			if r == '\n' {
+				line = i
+			}
+		}
+		units += utf16.RuneLen(r)
+	}
+	if units <= maxTelegram {
+		return text
+	}
+	if line > 0 {
+		cut = line
+	}
+	return text[:cut] + mark
+}
+
 // document returns the webhook body of a group.
 func (f formatter) document(g group) []byte {
 	body := document{
@@ -551,18 +535,22 @@ func (f formatter) document(g group) []byte {
 		incidents = incidents[:maxGroup]
 	}
 	for _, incident := range incidents {
+		context := contextLines(incident)
+		if deploy, ok := f.deploys[incident.ID]; ok {
+			context = append([]string{deploy.String()}, context...)
+		}
 		body.Incidents = append(body.Incidents, documentIncident{
 			ID:         incident.ID,
 			Rule:       incident.Rule,
 			Subject:    incident.Subject,
-			App:        incidentApp(incident),
+			App:        incident.App,
 			Severity:   incident.Severity,
 			OpenedAt:   incident.OpenedAt,
 			ResolvedAt: incident.ResolvedAt,
 			Reopened:   g.reopened[incident.ID],
 			Title:      incident.Summary,
 			Summary:    incidentSummary(incident),
-			Context:    contextLines(incident),
+			Context:    context,
 			Details:    decodeDetails(incident),
 		})
 	}
@@ -634,7 +622,6 @@ func stringListDetail(incident store.Incident, key string) []string {
 // actionLine returns one short instruction for an incident, or an empty
 // string when there is nothing useful to say.
 func actionLine(incident store.Incident) string {
-	details := decodeDetails(incident)
 	switch incident.Rule {
 	case "probe.failed":
 		return "check the container and Traefik routing behind this route"
@@ -645,7 +632,7 @@ func actionLine(incident store.Incident) string {
 	case "route.slow":
 		return "check the slowest path, or exclude it with raedar.latency.ignore if it is long-lived"
 	case "container.crashed", "container.restarting", "container.stopped":
-		return "check the container logs (" + exitText(details) + ")"
+		return "check the container logs"
 	case "container.unhealthy":
 		return "check the health check and the app logs"
 	case "container.memory":
@@ -666,6 +653,9 @@ func actionLine(incident store.Incident) string {
 	case "peer.silent":
 		return "check the peer's Raedar instance"
 	case "raedar.source":
+		if sourcestatus.IsChannel(incident.Subject) {
+			return "run raedar check, and look at the outbound proxy"
+		}
 		return "check Raedar's logs and the source"
 	}
 	return ""
@@ -692,22 +682,10 @@ func milliseconds(value any) string {
 	return fmt.Sprintf("%.0f ms", number)
 }
 
-// bytesText formats a byte count in binary units.
+// bytesText formats a byte count from an incident's details.
 func bytesText(value any) string {
-	number, ok := number(value)
-	if !ok || number <= 0 {
-		return "0 B"
-	}
-	units := []string{"B", "KB", "MB", "GB", "TB"}
-	unit := 0
-	for number >= 1024 && unit < len(units)-1 {
-		number /= 1024
-		unit++
-	}
-	if unit == 0 {
-		return fmt.Sprintf("%.0f %s", number, units[unit])
-	}
-	return fmt.Sprintf("%.1f %s", number, units[unit])
+	count, _ := number(value)
+	return humanize.Bytes(int64(count))
 }
 
 // probeLine describes a failed active availability check. The check is

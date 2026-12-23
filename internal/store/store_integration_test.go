@@ -671,3 +671,30 @@ func TestRoutePathStatsSumsAPatternAcrossRoutes(t *testing.T) {
 		t.Errorf("stats = %+v, want (not found) summed across both routes and /cart on its own", stats)
 	}
 }
+
+func TestIncidentsNameTheirApp(t *testing.T) {
+	st := newStore(t)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	appID, err := st.UpsertApp(t.Context(), "shop", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertIncident(t.Context(), Incident{Rule: "route.down", Subject: "shop@docker", AppID: &appID, Severity: SeverityCritical, OpenedAt: time.Now(), Details: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.InsertIncident(t.Context(), Incident{Rule: "host.disk", Subject: "/", Severity: SeverityWarning, OpenedAt: time.Now(), Details: []byte(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	open, err := st.OpenIncidents(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := open[IncidentKey{"route.down", "shop@docker"}].App; got != "shop" {
+		t.Errorf("app = %q, want shop", got)
+	}
+	if got := open[IncidentKey{"host.disk", "/"}].App; got != "" {
+		t.Errorf("app of a host incident = %q, want none", got)
+	}
+}

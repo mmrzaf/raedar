@@ -480,7 +480,7 @@ func testIncident(id int64, severity store.Severity) store.Incident {
 	return store.Incident{
 		ID: id, Episode: 1, Rule: "route.errors", Subject: "shop@docker", Severity: severity,
 		OpenedAt: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
-		Details: []byte(`{"rate":0.064,"app":"shop"}`),
+		App: "shop", Details: []byte(`{"rate":0.064}`),
 	}
 }
 

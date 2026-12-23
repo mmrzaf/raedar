@@ -305,11 +305,6 @@ func (s SubjectNames) Display(subject string) string {
 	return subject
 }
 
-// Empty reports whether no names are configured.
-func (s SubjectNames) Empty() bool {
-	return len(s.exact) == 0 && len(s.patterns) == 0
-}
-
 // RetentionConfig holds how long history is kept.
 type RetentionConfig struct {
 	// Minute is the retention of the per-minute tables.

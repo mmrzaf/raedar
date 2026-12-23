@@ -9,6 +9,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/docker"
+	"github.com/mmrzaf/raedar/internal/store"
 )
 
 // discardLogger returns a logger that writes nothing.
@@ -508,5 +509,29 @@ func TestSelfContainer(t *testing.T) {
 				t.Fatalf("selfContainer() = %+v, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIncidentName(t *testing.T) {
+	cfg, err := config.Load(func(name string) (string, bool) {
+		value, ok := map[string]string{
+			"RAEDAR_DATABASE_URL":  "postgres://raedar@db/raedar",
+			"RAEDAR_SUBJECT_NAMES": "api@docker=Public API",
+		}[name]
+		return value, ok
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want, incident := range map[string]store.Incident{
+		"shop":             {Rule: "route.errors", Subject: "shop@docker", App: "shop"},
+		"Public API":       {Rule: "route.errors", Subject: "api@docker", App: "shop"},
+		"shop / worker #1": {Rule: "container.crashed", Subject: "shop / worker #1", App: "shop"},
+		"shop.example.com": {Rule: "cert.expiry", Subject: "shop.example.com", App: "shop"},
+		"Unrouted traffic": {Rule: "route.errors", Subject: UnroutedRoute},
+	} {
+		if got := IncidentName(incident, cfg.SubjectNames); got != want {
+			t.Errorf("IncidentName(%s) = %q, want %q", incident.Subject, got, want)
+		}
 	}
 }
