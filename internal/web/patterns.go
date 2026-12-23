@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -231,7 +232,7 @@ func (s *Server) patternsData(request *http.Request, subjects []patternSubject) 
 	}
 	metrics := patternMetricNames(selected.Kind)
 	metric := query.Get("metric")
-	if !containsString(metrics, metric) {
+	if !slices.Contains(metrics, metric) {
 		metric = metrics[0]
 	}
 	weeks := parseInt(query.Get("weeks"), 4)
@@ -265,24 +266,22 @@ func (p patternSubject) Value() string {
 func (s *Server) patternSubjects() []patternSubject {
 	model := s.model.Model()
 	var subjects []patternSubject
-	if model != nil {
-		for _, name := range sortedKeys(model.Apps) {
-			app := model.Apps[name]
-			subjects = append(subjects, patternSubject{Label: "app: " + name, Kind: subjectApp, Subject: name})
-			for _, routeName := range sortedKeys(app.Routes) {
-				subjects = append(subjects, patternSubject{Label: "route: " + routeName, Kind: subjectRoute, Subject: routeName})
+	for _, name := range sortedKeys(model.Apps) {
+		app := model.Apps[name]
+		subjects = append(subjects, patternSubject{Label: "app: " + name, Kind: subjectApp, Subject: name})
+		for _, routeName := range sortedKeys(app.Routes) {
+			subjects = append(subjects, patternSubject{Label: "route: " + routeName, Kind: subjectRoute, Subject: routeName})
+		}
+		for _, slotKey := range sortedKeys(app.Slots) {
+			slot := app.Slots[slotKey]
+			if slot.ID == 0 {
+				continue
 			}
-			for _, slotKey := range sortedKeys(app.Slots) {
-				slot := app.Slots[slotKey]
-				if slot.ID == 0 {
-					continue
-				}
-				subjects = append(subjects, patternSubject{
-					Label:   "slot: " + name + " / " + slotKey,
-					Kind:    subjectSlot,
-					Subject: strconv.FormatInt(slot.ID, 10),
-				})
-			}
+			subjects = append(subjects, patternSubject{
+				Label:   "slot: " + name + " / " + slotKey,
+				Kind:    subjectSlot,
+				Subject: strconv.FormatInt(slot.ID, 10),
+			})
 		}
 	}
 	subjects = append(subjects, patternSubject{Label: "host: " + s.cfg.HostName, Kind: subjectHost})
@@ -290,14 +289,4 @@ func (s *Server) patternSubjects() []patternSubject {
 		subjects = append(subjects, patternSubject{Label: "disk: " + disk.Name, Kind: subjectDisk, Subject: disk.Name})
 	}
 	return subjects
-}
-
-// containsString reports whether value is in values.
-func containsString(values []string, value string) bool {
-	for _, item := range values {
-		if item == value {
-			return true
-		}
-	}
-	return false
 }

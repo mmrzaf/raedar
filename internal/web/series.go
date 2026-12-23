@@ -273,9 +273,6 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 
 // routeIDs resolves the routes of an app or route reference.
 func routeIDs(model *discovery.Model, ref seriesRef) ([]int64, error) {
-	if model == nil {
-		return nil, fmt.Errorf("no model")
-	}
 	if ref.Kind == subjectRoute {
 		route, ok := model.Routes[ref.Subject]
 		if !ok {
@@ -297,9 +294,6 @@ func routeIDs(model *discovery.Model, ref seriesRef) ([]int64, error) {
 
 // resolveSlot finds the slot whose ID is the subject of a slot reference.
 func resolveSlot(model *discovery.Model, subject string) (*discovery.Slot, error) {
-	if model == nil {
-		return nil, fmt.Errorf("no model")
-	}
 	id, err := strconv.ParseInt(subject, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("%w: slot %q is not a slot ID", errBadSeries, subject)
@@ -332,9 +326,6 @@ func splitApps(subject string) []string {
 // containers' values at each sample time.
 func (s *Server) appsSeries(ctx context.Context, model *discovery.Model, ref seriesRef, timeRange store.Range, source store.RangeSource, bin time.Duration, every bool) (seriesAnswer, error) {
 	answer := seriesAnswer{Series: ref.String(), Metric: ref.Metric, Label: ref.Subject, Points: []seriesPoint{}}
-	if model == nil {
-		return answer, fmt.Errorf("no model")
-	}
 	names := splitApps(ref.Subject)
 	if len(names) == 0 || len(names) > maxAppsPerSeries {
 		return answer, fmt.Errorf("%w %q: want between 1 and %d app names", errBadSeries, ref.Subject, maxAppsPerSeries)

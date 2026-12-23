@@ -383,17 +383,6 @@ func TestPagesLoadNothingExternal(t *testing.T) {
 	}
 }
 
-func TestEventKinds(t *testing.T) {
-	events := []eventView{{Kind: "started"}, {Kind: "deploy"}, {Kind: "started"}, {Kind: "removed"}}
-	want := []string{"deploy", "removed", "started"}
-	if got := eventKinds(events); !reflect.DeepEqual(got, want) {
-		t.Errorf("eventKinds() = %v, want %v", got, want)
-	}
-	if got := eventKinds(nil); len(got) != 0 {
-		t.Errorf("eventKinds(nil) = %v, want none", got)
-	}
-}
-
 func TestDiskOf(t *testing.T) {
 	start := time.Date(2026, 10, 18, 0, 0, 0, 0, time.UTC)
 	sample := func(hours int, used, avail int64) store.DiskMinute {

@@ -237,9 +237,6 @@ func (s *Server) loadOverview(ctx context.Context) (*overviewData, error) {
 
 // appName returns the name of an app.
 func (s *Server) appName(model *discovery.Model, id int64) string {
-	if model == nil {
-		return ""
-	}
 	for _, app := range model.Apps {
 		if app.ID == id {
 			return app.Name
@@ -362,9 +359,6 @@ func diskOf(name string, samples []store.DiskMinute) diskView {
 
 // appViews gathers the overview rows. open holds the open incidents.
 func (s *Server) appViews(ctx context.Context, model *discovery.Model, open map[store.IncidentKey]store.Incident, now time.Time) ([]appView, error) {
-	if model == nil {
-		return nil, nil
-	}
 	baselines, err := s.store.Baselines(ctx)
 	if err != nil {
 		return nil, err
