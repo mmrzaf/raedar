@@ -2,6 +2,7 @@ package aggregate
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sort"
 	"sync"
@@ -30,8 +31,11 @@ const (
 	// MaxPatterns is the number of distinct path patterns kept per route and
 	// 10-minute window; further patterns are counted under OtherPattern.
 	MaxPatterns = 300
-	// windowSize is the length of a path window.
-	windowSize = 10 * time.Minute
+	// maxMethod and maxPattern bound the bytes of a method and a pattern. They
+	// are part of path_window's primary key, and PostgreSQL refuses index rows
+	// over about 2,700 bytes, which would fail every later flush too.
+	maxMethod  = 32
+	maxPattern = 2048
 )
 
 // Measurement is one access log line reduced to what the aggregator counts.
@@ -85,6 +89,8 @@ type Aggregator struct {
 	// written is closed and replaced after every successful flush; Add waits
 	// on it while the unwritten buckets are at their bound.
 	written chan struct{}
+	// flushes counts the successful flushes.
+	flushes uint64
 	// full asks Run to flush before the next minute.
 	full chan struct{}
 }
@@ -176,6 +182,7 @@ func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
 	if minute.After(a.newest) {
 		a.newest = minute
 	}
+	measurement.Method = storable(measurement.Method, maxMethod)
 	key := routeMinuteKey{routeID: measurement.RouteID, minute: minute}
 	bucket := a.minutes[key]
 	if bucket == nil {
@@ -186,7 +193,7 @@ func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
 		a.dirty++
 	}
 	bucket.add(measurement)
-	windowKey := routeWindowKey{routeID: measurement.RouteID, window: minute.Truncate(windowSize)}
+	windowKey := routeWindowKey{routeID: measurement.RouteID, window: minute.Truncate(store.PathWindowLength)}
 	pathKey := pathWindowKey{
 		routeID: measurement.RouteID,
 		window:  windowKey.window,
@@ -276,7 +283,7 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	sortMinuteRows(flush.Minutes)
 	sortWindowRows(flush.Windows)
 	if len(flush.Minutes) == 0 && len(flush.Windows) == 0 && len(flush.Position) == 0 {
-		a.reportExpired()
+		a.reportExpired(ctx)
 		return nil
 	}
 	if err := a.store.FlushBuckets(ctx, flush); err != nil {
@@ -294,9 +301,10 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	}
 	a.positionNew = false
 	a.dirty = 0
+	a.flushes++
 	close(a.written)
 	a.written = make(chan struct{})
-	a.reportExpired()
+	a.reportExpired(ctx)
 	edge := a.newest
 	if edge.After(now) {
 		edge = now
@@ -305,14 +313,25 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	return nil
 }
 
-// reportExpired logs the lines skipped for being older than the retention.
-// The caller holds a.mu.
-func (a *Aggregator) reportExpired() {
+// reportExpired records the lines skipped for being older than the retention
+// as a gap. The caller holds a.mu.
+func (a *Aggregator) reportExpired(ctx context.Context) {
 	if a.expired == 0 {
 		return
 	}
-	a.logger.Warn("skipped access log lines older than the minute retention",
-		slog.Int64("lines", a.expired), slog.Duration("retention", a.retention))
+	title := fmt.Sprintf("%d access log lines skipped: older than the minute retention", a.expired)
+	a.logger.Warn(title, slog.Duration("retention", a.retention))
+	if _, err := a.store.AddEvent(ctx, store.Event{
+		TS:       a.clock.Now(),
+		Kind:     store.EventGap,
+		Severity: store.SeverityWarning,
+		Subject:  a.source,
+		Title:    title,
+		Data:     fmt.Appendf(nil, `{"lines":%d}`, a.expired),
+	}); err != nil {
+		a.logger.Warn("record gap event", slog.String("error", err.Error()))
+		return
+	}
 	a.expired = 0
 }
 
@@ -415,7 +434,7 @@ func (a *Aggregator) pattern(key routeWindowKey, measurement Measurement) string
 	if measurement.Status == 404 {
 		return NotFoundPattern
 	}
-	pattern := NormalizePath(measurement.Path)
+	pattern := storable(NormalizePath(measurement.Path), maxPattern)
 	known := a.patterns[key]
 	if known == nil {
 		known = make(map[string]bool)
@@ -440,12 +459,12 @@ func (a *Aggregator) prune(edge time.Time) {
 		}
 	}
 	for key, bucket := range a.windows {
-		if !bucket.dirty && edge.After(key.window.Add(windowSize+lateWindow)) {
+		if !bucket.dirty && edge.After(key.window.Add(store.PathWindowLength+lateWindow)) {
 			delete(a.windows, key)
 		}
 	}
 	for key := range a.patterns {
-		if edge.After(key.window.Add(windowSize + lateWindow)) {
+		if edge.After(key.window.Add(store.PathWindowLength + lateWindow)) {
 			delete(a.patterns, key)
 		}
 	}

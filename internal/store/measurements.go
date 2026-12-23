@@ -47,6 +47,9 @@ type PathWindow struct {
 	Latency []int32
 }
 
+// PathWindowLength is the length of the windows path patterns are counted in.
+const PathWindowLength = 10 * time.Minute
+
 // Flush is the content of one aggregator flush: measurements and the source
 // position.
 type Flush struct {
