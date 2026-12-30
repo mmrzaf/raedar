@@ -557,10 +557,10 @@ func TestDiskMessagesIncludeFreeAndGrowth(t *testing.T) {
 	}
 	inodes := store.Incident{
 		ID: 2, Rule: "host.inodes", Subject: "/", Severity: "warning", Summary: "inodes almost full",
-		Details: []byte(`{"usage":0.91,"avail_inodes":900}`),
+		Details: []byte(`{"usage":0.91,"avail_inodes":900,"growth_bytes_per_day":5368709120}`),
 	}
 	text = f.text(group{kind: store.DeliveryOpened, incidents: []store.Incident{inodes}})
-	for _, want := range []string{"91.0% used", "free 900 inodes"} {
+	for _, want := range []string{"91.0% used", "free 900 inodes", "grown 5.0 GB in 24 hours"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("host.inodes text = %q, want %q", text, want)
 		}

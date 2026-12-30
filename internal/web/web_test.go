@@ -703,3 +703,74 @@ func TestRequestChartsEndAtTheLastWrittenMinute(t *testing.T) {
 		t.Errorf("points = %s, want %s: quiet minutes are zero, unwritten ones unknown", data, want)
 	}
 }
+
+func newLogsTestServer(t *testing.T, write func(http.ResponseWriter)) *Server {
+	t.Helper()
+	dockerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			io.WriteString(w, `{"Version":"27.1.1","ApiVersion":"1.46"}`)
+			return
+		}
+		write(w)
+	}))
+	t.Cleanup(dockerServer.Close)
+	container := &discovery.Container{ID: "c1", Name: "api", TTY: true}
+	model := &discovery.Model{Containers: map[string]*discovery.Container{"c1": container}}
+	server, err := New(nil, testConfig(t), docker.NewConnector("tcp://"+strings.TrimPrefix(dockerServer.URL, "http://")),
+		testModel{model: model}, discardLogger(), &testClock{now: time.Date(2026, 10, 18, 12, 32, 0, 0, time.UTC)}, Options{Version: "dev"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return server
+}
+
+func TestLogsAPIFollowIgnoresUntil(t *testing.T) {
+	requested := make(chan string, 1)
+	dockerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			io.WriteString(w, `{"Version":"27.1.1","ApiVersion":"1.46"}`)
+			return
+		}
+		requested <- r.URL.RequestURI()
+		io.WriteString(w, "2026-10-18T12:00:00Z first\n")
+	}))
+	defer dockerServer.Close()
+	container := &discovery.Container{ID: "c1", Name: "api", TTY: true}
+	model := &discovery.Model{Containers: map[string]*discovery.Container{"c1": container}}
+	server, err := New(nil, testConfig(t), docker.NewConnector("tcp://"+strings.TrimPrefix(dockerServer.URL, "http://")),
+		testModel{model: model}, discardLogger(), &testClock{now: time.Date(2026, 10, 18, 12, 32, 0, 0, time.UTC)}, Options{Version: "dev"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	since := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC).Unix()
+	path := fmt.Sprintf("/api/logs?container=c1&since=%d&until=bad&follow=true", since)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", recorder.Code, recorder.Body.String())
+	}
+	select {
+	case uri := <-requested:
+		if strings.Contains(uri, "until=") {
+			t.Errorf("follow request passed until to Docker: %q", uri)
+		}
+	default:
+		t.Fatal("no Docker log request was made")
+	}
+}
+
+func TestLogsAPIRejectsOversizedWindow(t *testing.T) {
+	server := newLogsTestServer(t, func(w http.ResponseWriter) {
+		io.WriteString(w, "2026-10-18T12:00:00Z "+strings.Repeat("x", maxLogBytes+1)+"\n")
+	})
+	since := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC).Unix()
+	path := fmt.Sprintf("/api/logs?container=c1&since=%d", since)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if recorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body %.200q)", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+}

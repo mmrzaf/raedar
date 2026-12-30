@@ -66,6 +66,7 @@ func dockerLogOptions(since, until time.Time, follow, tty bool) docker.LogOption
 
 // logsAPI returns container logs, streamed as server-sent events when follow is set.
 func (s *Server) logsAPI(w http.ResponseWriter, request *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	query := request.URL.Query()
 	container := query.Get("container")
 	if container == "" {
@@ -94,7 +95,6 @@ func (s *Server) logsAPI(w http.ResponseWriter, request *http.Request) {
 			return
 		}
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	s.streamLogs(w, request, container, since, until, follow)
 }
 

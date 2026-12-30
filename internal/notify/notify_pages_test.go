@@ -480,7 +480,6 @@ func newNotifierForStore(t *testing.T, st *fakeStore, clk *testClock, channels .
 		channels:   map[Kind]Channel{},
 		limiters:   map[Kind]*limiter{},
 		reach:      map[Kind]*sourcestatus.Reporter{},
-		queued:     map[int64]struct{}{},
 		wake:       make(chan struct{}, 1),
 		lastPageAt: clk.Now(),
 		formatter:  formatter{host: cfg.HostName, publicURL: cfg.PublicURL, location: time.UTC, now: clk.now},
@@ -1021,6 +1020,53 @@ func TestNotifierReconcileResolvedKeepsAnnouncedEscalation(t *testing.T) {
 	}
 	if got := len(channel.messages()); got != 2 {
 		t.Fatalf("messages = %d, want the opening and the resolution", got)
+	}
+}
+
+func TestNotifierQueuedChangesKeepTheirEpisode(t *testing.T) {
+	channel := &fakeChannel{kind: KindTelegram}
+	notifier, st, clk := newTestNotifier(t, channel)
+	incident := st.addIncident(testIncident(1, store.SeverityWarning))
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	if got := len(channel.messages()); got != 1 {
+		t.Fatalf("opening messages = %d, want 1", got)
+	}
+
+	resolvedAt := clk.now.Add(time.Minute)
+	resolved := incident
+	resolved.ResolvedAt = &resolvedAt
+	reopened := incident
+	reopened.Episode = 2
+	reopened.OpenedAt = resolvedAt.Add(time.Minute)
+	st.updateIncident(reopened)
+	clk.now = resolvedAt
+
+	notifier.IncidentsChanged(t.Context(), []rules.Change{
+		{Incident: resolved, Kind: rules.ChangeResolved},
+		{Incident: reopened, Kind: rules.ChangeOpened},
+	})
+	notifier.workMu.Lock()
+	notifier.reconcileQueued(t.Context())
+	notifier.deliverDue(t.Context())
+	notifier.workMu.Unlock()
+
+	messages := channel.messages()
+	if len(messages) != 2 {
+		t.Fatalf("messages = %d, want the opening and the reopened episode: %+v", len(messages), messages)
+	}
+	oldPage, err := st.PagesForEpisode(t.Context(), incident.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(oldPage) != 1 || oldPage[0].Status == store.PageAnnounced {
+		t.Errorf("episode 1 pages = %+v, want its announced page closed", oldPage)
+	}
+	newPage, err := st.PagesForEpisode(t.Context(), incident.ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(newPage) != 1 || newPage[0].Status != store.PageAnnounced {
+		t.Errorf("episode 2 pages = %+v, want announced", newPage)
 	}
 }
 

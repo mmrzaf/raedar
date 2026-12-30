@@ -38,10 +38,11 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 		latest := samples[len(samples)-1]
 		usage := diskUsage(latest)
 		growth, growthKnown := diskGrowthPerDay(samples)
-		readings = append(readings, diskReading(RuleHostDisk, name, usage, latest, growth, growthKnown, e.cfg, s.open, "filesystem almost full"))
+		disk := diskReading(RuleHostDisk, name, usage, latest, growth, growthKnown, e.cfg, s.open, "filesystem almost full")
+		readings = append(readings, disk)
 		inodes := inodeUsage(latest)
 		readings = append(readings, diskReading(RuleHostInodes, name, inodes, latest, growth, growthKnown, e.cfg, s.open, "inodes almost full"))
-		if usage >= float64(e.cfg.Rules.DiskCrit) {
+		if disk.severity == store.SeverityCritical {
 			critical[name] = true
 		}
 		forecast, ok := e.forecastReading(name, samples, e.cfg, s.open)

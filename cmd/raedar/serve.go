@@ -321,6 +321,10 @@ const rollupQueueCheck = 5 * time.Minute
 // maintenanceHour is the local hour of the daily retention.
 const maintenanceHour = 3
 
+// digestFlushDelay leaves time for the aggregator to flush the last minute of
+// the hour before the digest rolls up and reads its complete-hour window.
+const digestFlushDelay = 20 * time.Second
+
 // maintenance runs the hourly rollup with baselines, the daily retention and
 // the daily digest until ctx is done.
 func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logger *slog.Logger, notification *notify.Notifier) error {
@@ -407,7 +411,7 @@ func maintenance(ctx context.Context, st *store.Store, cfg *config.Config, logge
 			} else {
 				notification.SendDigest(ctx, text)
 			}
-			nextDigest = nextTimeOfDay(now, cfg.Location, cfg.Notify.DigestAt.Hour, cfg.Notify.DigestAt.Minute)
+			nextDigest = nextDigestAt(now, cfg.Location, *cfg.Notify.DigestAt)
 		}
 	}
 }
@@ -428,10 +432,21 @@ func nextRollupTime(now time.Time, location *time.Location) time.Time {
 func firstDigest(now time.Time, location *time.Location, at config.TimeOfDay, last *time.Time) time.Time {
 	local := now.In(location)
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, location)
-	next := nextTimeOfDay(now, location, at.Hour, at.Minute)
+	next := nextDigestAt(now, location, at)
 	passedToday := !next.Before(today.AddDate(0, 0, 1))
 	if passedToday && last != nil && last.Before(today) {
 		return now
+	}
+	return next
+}
+
+// nextDigestAt returns the next digest time, delayed a few seconds so the
+// last minute of the hour has been flushed before the digest reads it.
+func nextDigestAt(now time.Time, location *time.Location, at config.TimeOfDay) time.Time {
+	local := now.In(location)
+	next := time.Date(local.Year(), local.Month(), local.Day(), at.Hour, at.Minute, 0, 0, location).Add(digestFlushDelay)
+	if !next.After(now) {
+		next = time.Date(local.Year(), local.Month(), local.Day()+1, at.Hour, at.Minute, 0, 0, location).Add(digestFlushDelay)
 	}
 	return next
 }
