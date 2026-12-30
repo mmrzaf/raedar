@@ -18,6 +18,7 @@ import (
 
 	"github.com/mmrzaf/raedar/internal/config"
 	"github.com/mmrzaf/raedar/internal/discovery"
+	"github.com/mmrzaf/raedar/internal/docker"
 	"github.com/mmrzaf/raedar/internal/store"
 )
 
@@ -87,6 +88,8 @@ func TestParameterValidation(t *testing.T) {
 		{name: "patterns with too many weeks", path: "/api/patterns?series=host//load1&weeks=100", status: 400, want: "weeks"},
 		{name: "logs without a container", path: "/api/logs", status: 400, want: "container"},
 		{name: "logs without since", path: "/api/logs?container=x", status: 400, want: "since"},
+		{name: "logs with bad until", path: "/api/logs?container=x&since=100&until=bad", status: 400, want: "until"},
+		{name: "logs with until before since", path: "/api/logs?container=x&since=100&until=50", status: 400, want: "before"},
 		{name: "health without a database", path: "/healthz", status: 503, want: "database"},
 		{name: "unknown page", path: "/nope", status: 404},
 	}
@@ -304,6 +307,120 @@ func TestTrimLines(t *testing.T) {
 type stringBuilderWriter struct{ builder *strings.Builder }
 
 func (w *stringBuilderWriter) Write(data []byte) (int, error) { return w.builder.Write(data) }
+
+func TestReadLogBodyDetectsTruncation(t *testing.T) {
+	body, truncated, err := readLogBody(strings.NewReader("12345"), 4)
+	if err != nil {
+		t.Fatalf("readLogBody() error = %v", err)
+	}
+	if !truncated || string(body) != "1234" {
+		t.Errorf("readLogBody() = %q, truncated=%v; want the limit reported", body, truncated)
+	}
+	body, truncated, err = readLogBody(strings.NewReader("1234"), 4)
+	if err != nil || truncated || string(body) != "1234" {
+		t.Errorf("readLogBody() at the limit = %q, truncated=%v, err=%v; want exactly the body", body, truncated, err)
+	}
+}
+
+func TestSameOriginComparesScheme(t *testing.T) {
+	tests := []struct {
+		name      string
+		target    string
+		origin    string
+		forwarded string
+		want      bool
+	}{
+		{name: "http", target: "http://raedar.example.com/silences", origin: "http://raedar.example.com/index", want: true},
+		{name: "https", target: "https://raedar.example.com/silences", origin: "https://raedar.example.com/index", want: true},
+		{name: "wrong scheme", target: "http://raedar.example.com/silences", origin: "https://raedar.example.com/index"},
+		{name: "proxied https", target: "http://raedar.example.com/silences", origin: "https://raedar.example.com/index", forwarded: "https, http", want: true},
+		{name: "wrong host", target: "http://raedar.example.com/silences", origin: "http://other.example.com/index"},
+		{name: "missing origin", target: "http://raedar.example.com/silences"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodPost, tt.target, nil)
+			if tt.origin != "" {
+				request.Header.Set("Origin", tt.origin)
+			}
+			if tt.forwarded != "" {
+				request.Header.Set("X-Forwarded-Proto", tt.forwarded)
+			}
+			if got := sameOrigin(request); got != tt.want {
+				t.Errorf("sameOrigin() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUnknownDiskSubjectIsNotFound(t *testing.T) {
+	cfg := testConfig(t)
+	server, err := New(nil, cfg, nil, testModel{model: &discovery.Model{
+		Apps: map[string]*discovery.App{}, Routes: map[string]*discovery.Route{},
+		Containers: map[string]*discovery.Container{},
+	}}, discardLogger(), &testClock{now: time.Date(2026, 10, 18, 14, 32, 0, 0, time.UTC)}, Options{Version: "dev"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	now := server.clock.Now().Unix()
+	for _, path := range []string{
+		fmt.Sprintf("/api/series?series=disk/missing/used&from=%d&to=%d", now-3600, now),
+		"/api/patterns?series=disk/missing/used",
+	} {
+		recorder := httptest.NewRecorder()
+		server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404 (body %q)", path, recorder.Code, recorder.Body.String())
+		}
+	}
+}
+
+type testModel struct{ model *discovery.Model }
+
+func (m testModel) Model() *discovery.Model { return m.model }
+
+func TestLogsAPIPassesUntilAndNoStore(t *testing.T) {
+	requests := make(chan string, 4)
+	dockerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/version" {
+			io.WriteString(w, `{"Version":"27.1.1","ApiVersion":"1.46"}`)
+			return
+		}
+		requests <- r.URL.RequestURI()
+		io.WriteString(w, "2026-10-18T12:00:00Z first\n2026-10-18T12:03:00Z after\n")
+	}))
+	defer dockerServer.Close()
+	container := &discovery.Container{ID: "c1", Name: "api", TTY: true}
+	model := &discovery.Model{Containers: map[string]*discovery.Container{"c1": container}}
+	server, err := New(nil, testConfig(t), docker.NewConnector("tcp://"+strings.TrimPrefix(dockerServer.URL, "http://")),
+		testModel{model: model}, discardLogger(), &testClock{now: time.Date(2026, 10, 18, 12, 32, 0, 0, time.UTC)}, Options{Version: "dev"})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	since := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC).Unix()
+	until := since + 120
+	recorder := httptest.NewRecorder()
+	path := fmt.Sprintf("/api/logs?container=c1&since=%d&until=%d", since, until)
+	server.Handler().ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200 (body %q)", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, "first") || strings.Contains(body, "after") {
+		t.Errorf("body = %q, want only the line inside the window", body)
+	}
+	select {
+	case uri := <-requests:
+		if !strings.Contains(uri, fmt.Sprintf("until=%d", until)) || !strings.Contains(uri, fmt.Sprintf("since=%d", since)) {
+			t.Errorf("Docker log URI = %q, want since and until", uri)
+		}
+	default:
+		t.Fatal("no Docker log request was made")
+	}
+}
 
 func TestHealthzWithDatabase(t *testing.T) {
 	// A healthy database is covered by the integration tests; here only the

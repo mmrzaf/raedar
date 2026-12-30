@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -22,7 +23,7 @@ const maxLogBytes = 8 << 20
 func (s *Server) streamLines(w io.Writer, logs io.Reader) {
 	flusher, _ := w.(interface{ Flush() })
 	scanner := bufio.NewScanner(logs)
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxLogBytes)
 	for scanner.Scan() {
 		data, err := json.Marshal(map[string]string{"line": scanner.Text()})
 		if err != nil {
@@ -44,7 +45,7 @@ func trimLines(body []byte, until time.Time) []byte {
 	}
 	var kept bytes.Buffer
 	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	scanner.Buffer(make([]byte, 0, 64<<10), maxLogBytes)
 	for scanner.Scan() {
 		line := scanner.Text()
 		if stamp, _, found := strings.Cut(line, " "); found {
@@ -59,8 +60,8 @@ func trimLines(body []byte, until time.Time) []byte {
 }
 
 // dockerLogOptions builds the log request options.
-func dockerLogOptions(since time.Time, follow, tty bool) docker.LogOptions {
-	return docker.LogOptions{Follow: follow, Timestamps: true, Since: since, TTY: tty}
+func dockerLogOptions(since, until time.Time, follow, tty bool) docker.LogOptions {
+	return docker.LogOptions{Follow: follow, Timestamps: true, Since: since, Until: until, TTY: tty}
 }
 
 // logsAPI returns container logs, streamed as server-sent events when follow is set.
@@ -72,15 +73,28 @@ func (s *Server) logsAPI(w http.ResponseWriter, request *http.Request) {
 		return
 	}
 	since, okSince := parseTime(query.Get("since"))
-	until, okUntil := parseTime(query.Get("until"))
 	if !okSince {
 		badRequest(w, "since is required")
 		return
 	}
-	if !okUntil {
-		until = since.Add(4 * time.Minute)
-	}
 	follow := query.Get("follow") == "true"
+	var until time.Time
+	if !follow {
+		var okUntil bool
+		until, okUntil = parseTime(query.Get("until"))
+		if !okUntil {
+			if query.Get("until") != "" {
+				badRequest(w, "until must be Unix seconds or an RFC3339 time")
+				return
+			}
+			until = since.Add(4 * time.Minute)
+		}
+		if until.Before(since) {
+			badRequest(w, "until must not be before since")
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	s.streamLogs(w, request, container, since, until, follow)
 }
 
@@ -112,7 +126,7 @@ func (s *Server) streamLogs(w http.ResponseWriter, request *http.Request, contai
 		http.Error(w, "the Docker API is not reachable", http.StatusServiceUnavailable)
 		return
 	}
-	logs, err := client.Logs(request.Context(), known.ID, dockerLogOptions(since, follow, known.TTY))
+	logs, err := client.Logs(request.Context(), known.ID, dockerLogOptions(since, until, follow, known.TTY))
 	if docker.IsNotFound(err) {
 		http.Error(w, "the container no longer exists", http.StatusNotFound)
 		return
@@ -137,13 +151,31 @@ func (s *Server) streamLogs(w http.ResponseWriter, request *http.Request, contai
 		s.streamLines(w, logs)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(logs, maxLogBytes))
+	body, truncated, err := readLogBody(logs, maxLogBytes)
 	if err != nil {
 		http.Error(w, "cannot read the container logs", http.StatusBadGateway)
 		return
 	}
+	if truncated {
+		http.Error(w, fmt.Sprintf("the logs in this window exceed %d MiB", maxLogBytes>>20), http.StatusRequestEntityTooLarge)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	if _, err := w.Write(trimLines(body, until)); err != nil {
 		s.logger.Debug("write container logs", "error", err)
 	}
+}
+
+// readLogBody reads up to limit bytes and reports whether there was more, so
+// a large window is reported instead of silently truncated.
+func readLogBody(logs io.Reader, limit int64) ([]byte, bool, error) {
+	body, err := io.ReadAll(io.LimitReader(logs, limit+1))
+	if err != nil {
+		return nil, false, err
+	}
+	if int64(len(body)) > limit {
+		return body[:limit], true, nil
+	}
+	return body, false, nil
 }

@@ -153,12 +153,18 @@ func New(st *store.Store, source string, logger *slog.Logger, clock clock.Clock,
 	}
 }
 
-// Add counts one measurement in its own minute, however late it arrives; a
-// time in the future counts in the current minute. While the unwritten
-// buckets are at their bound, Add waits for a flush, so a source that cannot
-// be written stops reading instead of losing lines. It returns ctx's error
-// when ctx ends first.
+// Add counts one measurement without changing the source position.
 func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
+	return a.AddAt(ctx, measurement, nil)
+}
+
+// AddAt counts one measurement in its own minute, however late it arrives; a
+// time in the future counts in the current minute. When position is not nil,
+// it is recorded in the same critical section as the measurement, so a flush
+// writes both or neither. While the unwritten buckets are at their bound,
+// AddAt waits for a flush, so a source that cannot be written stops reading
+// instead of losing lines. It returns ctx's error when ctx ends first.
+func (a *Aggregator) AddAt(ctx context.Context, measurement Measurement, position []byte) error {
 	a.mu.Lock()
 	for a.dirty >= maxDirty {
 		written := a.written
@@ -179,6 +185,10 @@ func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
 	}
 	if a.retention > 0 && minute.Before(now.Add(-a.retention)) {
 		a.expired++
+		if position != nil {
+			a.position = position
+			a.positionNew = true
+		}
 		return nil
 	}
 	if minute.After(a.newest) {
@@ -211,6 +221,10 @@ func (a *Aggregator) Add(ctx context.Context, measurement Measurement) error {
 		a.dirty++
 	}
 	window.add(measurement)
+	if position != nil {
+		a.position = position
+		a.positionNew = true
+	}
 	if a.dirty >= maxDirty {
 		a.requestFlush()
 	}

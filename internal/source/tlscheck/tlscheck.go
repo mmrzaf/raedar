@@ -212,14 +212,14 @@ func (c *Checker) domains() []discovery.TLSDomain {
 	seen := make(map[string]bool)
 	var domains []discovery.TLSDomain
 	for _, domain := range c.model.TLSDomains() {
-		if domain.Name == "" || seen[domain.Name] {
+		if domain.Name == "" || strings.Contains(domain.Name, "*") || seen[domain.Name] {
 			continue
 		}
 		seen[domain.Name] = true
 		domains = append(domains, domain)
 	}
 	for _, name := range c.extra {
-		if name == "" || seen[name] {
+		if name == "" || strings.Contains(name, "*") || seen[name] {
 			continue
 		}
 		seen[name] = true
@@ -261,6 +261,9 @@ func (c *Checker) check(ctx context.Context, address string, domain discovery.TL
 
 // handshake performs a TLS handshake with Traefik for one domain.
 func handshake(ctx context.Context, address, domain string) (tls.ConnectionState, error) {
+	if domain == "" || strings.Contains(domain, "*") {
+		return tls.ConnectionState{}, fmt.Errorf("domain %q is not an exact hostname", domain)
+	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 	dialer := &tls.Dialer{Config: &tls.Config{

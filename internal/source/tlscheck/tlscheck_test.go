@@ -450,3 +450,15 @@ func TestExtraDomains(t *testing.T) {
 		t.Errorf("second domain = %+v, want the extra domain without a route", domains[1])
 	}
 }
+
+func TestWildcardDomainsAreNotChecked(t *testing.T) {
+	model := &fakeModel{domains: []discovery.TLSDomain{
+		{Name: "*.example.com", RouteID: 1},
+		{Name: "shop.example.com", RouteID: 2},
+	}}
+	checker := New("127.0.0.1:443", model, []string{"*.example.net", "api.example.net"}, &fakeStore{}, discardLogger(), &testClock{}, time.Hour)
+	domains := checker.domains()
+	if len(domains) != 2 || domains[0].Name != "shop.example.com" || domains[1].Name != "api.example.net" {
+		t.Fatalf("domains = %+v, want only the exact hostnames", domains)
+	}
+}

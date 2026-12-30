@@ -316,6 +316,14 @@ func (e *Engine) notify(ctx context.Context, changes []Change) {
 
 // apply advances the state of one rule's subject and returns the change.
 func (e *Engine) apply(ctx context.Context, reading reading, now time.Time, snapshot *snapshot) (*Change, error) {
+	if reading.unknown {
+		// No measurement means no evidence either way: clear timers but leave
+		// open incidents and recorded state untouched.
+		key := store.IncidentKey{Rule: reading.rule, Subject: reading.subject}
+		delete(e.pending, key)
+		delete(e.closing, key)
+		return nil, nil
+	}
 	key := store.IncidentKey{Rule: reading.rule, Subject: reading.subject}
 	open, isOpen := snapshot.open[key]
 	switch {
@@ -539,6 +547,9 @@ type reading struct {
 	// summary and details describe the reading.
 	summary string
 	details map[string]any
+	// unknown marks a subject whose state could not be measured; the rule
+	// neither opens nor resolves from it.
+	unknown bool
 }
 
 // encodeDetails encodes incident details as JSON, returning an empty object

@@ -24,7 +24,7 @@ func TestNotifierCancelledPageReturnsOnEscalation(t *testing.T) {
 	notifier, st, clk := newTestNotifier(t, channel)
 	notifier.gate.FlapWindow, notifier.gate.FlapMaxPages = time.Hour, 1
 	first := st.addIncident(testIncident(1, store.SeverityWarning))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: first, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: first, Kind: rules.ChangeOpened}})
 
 	// The second episode inside the window is over the flap budget.
 	clk.now = clk.now.Add(10 * time.Minute)
@@ -117,8 +117,10 @@ func TestNotifierDeployContextIsOfTheSameApp(t *testing.T) {
 	incident := testIncident(1, store.SeverityWarning)
 	incident.AppID = &shop
 	deploy := func(app *int64, before time.Duration, from, to string) store.Event {
-		return store.Event{Kind: store.EventDeploy, AppID: app, TS: incident.OpenedAt.Add(-before),
-			Data: []byte(`{"changes":[{"service":"web","old_image":"` + from + `","new_image":"` + to + `"}]}`)}
+		return store.Event{
+			Kind: store.EventDeploy, AppID: app, TS: incident.OpenedAt.Add(-before),
+			Data: []byte(`{"changes":[{"service":"web","old_image":"` + from + `","new_image":"` + to + `"}]}`),
+		}
 	}
 	st.events[store.EventDeploy] = []store.Event{
 		deploy(&shop, 4*time.Minute, "registry.example.com:5000/shop:2.3.0", "registry.example.com:5000/shop:2.4.0"),

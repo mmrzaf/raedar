@@ -50,6 +50,13 @@ const lockCheckTimeout = 10 * time.Second
 // stopFlushTimeout bounds the flush of the open buckets on shutdown.
 const stopFlushTimeout = 10 * time.Second
 
+// httpReadTimeout bounds reading one HTTP request. Log streams only write, so
+// WriteTimeout is left unset to keep them open.
+const httpReadTimeout = 30 * time.Second
+
+// httpIdleTimeout bounds an idle keep-alive connection.
+const httpIdleTimeout = 120 * time.Second
+
 // runServe loads the configuration and runs the service until SIGTERM or
 // SIGINT.
 func runServe(ctx context.Context, args []string, stdout, stderr io.Writer) int {
@@ -136,12 +143,14 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if enabled, err := systemd.Enabled(cfg.Host.Systemd, systemd.BusAvailable()); err != nil {
 		return err
 	} else if enabled {
-		// The bus connects by itself, so in auto mode a host whose D-Bus is not
-		// ready yet only delays the first read.
 		bus := systemd.NewBus(systemd.BusSocket)
 		defer bus.Close()
-		if err := bus.Connect(); err != nil && cfg.Host.Systemd == config.SystemdOn {
-			return fmt.Errorf("connect to systemd: %w", err)
+		// In auto mode the reader connects by itself on its first pass, so a
+		// host whose D-Bus is not ready yet never delays startup.
+		if cfg.Host.Systemd == config.SystemdOn {
+			if err := bus.Connect(ctx); err != nil {
+				return fmt.Errorf("connect to systemd: %w", err)
+			}
 		}
 		start(systemd.New(bus, st, logger, clock.System(), cfg.Host.SystemdIgnore, cfg.Host.SystemdCritical).Run)
 	} else if err := forgetSystemd(ctx, st); err != nil {
@@ -172,14 +181,7 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	httpServer := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           webServer.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-		// Open log streams end with runCtx. Shutdown would wait for them, and
-		// the final flush would come after the container runtime's patience.
-		BaseContext: func(net.Listener) context.Context { return runCtx },
-	}
+	httpServer := newHTTPServer(cfg.Listen, webServer.Handler(), runCtx)
 	go func() {
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			select {
@@ -277,6 +279,21 @@ func serve(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
 		logger.Warn("flush access log buckets", slog.String("error", err.Error()))
 	}
 	return nil
+}
+
+// newHTTPServer builds the web server with read and idle timeouts. WriteTimeout
+// is left unset because container log streams stay open.
+func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       httpReadTimeout,
+		IdleTimeout:       httpIdleTimeout,
+		// Open log streams end with baseCtx. Shutdown would wait for them, and
+		// the final flush would come after the container runtime's patience.
+		BaseContext: func(net.Listener) context.Context { return baseCtx },
+	}
 }
 
 // maxSampleAge is how old the newest host sample may be while the database

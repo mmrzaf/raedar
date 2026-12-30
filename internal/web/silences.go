@@ -144,8 +144,8 @@ func (s *Server) deleteSilence(w http.ResponseWriter, request *http.Request) {
 	http.Redirect(w, request, "/#silences", http.StatusSeeOther)
 }
 
-// sameOrigin reports whether a form POST comes from this host. It refuses
-// absent and foreign origins so a cross-site form cannot mutate state.
+// sameOrigin reports whether a form POST comes from this scheme and host. It
+// refuses absent and foreign origins so a cross-site form cannot mutate state.
 func sameOrigin(request *http.Request) bool {
 	source := request.Header.Get("Origin")
 	if source == "" {
@@ -155,10 +155,25 @@ func sameOrigin(request *http.Request) bool {
 		return false
 	}
 	parsed, err := url.Parse(source)
-	if err != nil {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
 		return false
 	}
-	return strings.EqualFold(parsed.Host, request.Host)
+	return strings.EqualFold(parsed.Scheme, requestScheme(request)) && strings.EqualFold(parsed.Host, request.Host)
+}
+
+// requestScheme returns the scheme the browser used to reach Raedar. TLS
+// terminates at Traefik in production, which forwards the original scheme.
+func requestScheme(request *http.Request) string {
+	if request.TLS != nil {
+		return "https"
+	}
+	if forwarded := request.Header.Get("X-Forwarded-Proto"); forwarded != "" {
+		scheme, _, _ := strings.Cut(forwarded, ",")
+		if scheme = strings.ToLower(strings.TrimSpace(scheme)); scheme != "" {
+			return scheme
+		}
+	}
+	return "http"
 }
 
 // strPtr returns a pointer to s.

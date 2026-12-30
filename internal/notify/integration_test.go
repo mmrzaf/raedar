@@ -38,7 +38,7 @@ func TestPagerRowsPerIncidentAndChat(t *testing.T) {
 	}
 	notifier := integrationNotifier(t, st, []string{"101", "202"}, tg)
 
-	notifier.IncidentsChanged(ctx, []rules.Change{
+	deliverChanges(t, notifier, []rules.Change{
 		{Incident: incA, Kind: rules.ChangeOpened},
 		{Incident: incB, Kind: rules.ChangeOpened},
 	})
@@ -93,7 +93,7 @@ func TestPagerRetriesOnlyFailedChats(t *testing.T) {
 		},
 	}
 	notifier := integrationNotifier(t, st, []string{"personal", "group"}, tg)
-	notifier.IncidentsChanged(ctx, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 
 	if got := tg.callsFor("personal"); got != 1 {
 		t.Fatalf("personal calls after first attempt = %d, want 1", got)

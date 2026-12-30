@@ -129,6 +129,19 @@ func (c *testCounter) Add(_ context.Context, measurement aggregate.Measurement) 
 	return nil
 }
 
+// AddAt records one measurement and its reader position together.
+func (c *testCounter) AddAt(_ context.Context, measurement aggregate.Measurement, position []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.refuse > 0 && len(c.measurements) == c.refuse {
+		c.refuse = 0
+		return errors.New("not now")
+	}
+	c.measurements = append(c.measurements, measurement)
+	c.position = position
+	return nil
+}
+
 // SetPosition records the reader position.
 func (c *testCounter) SetPosition(position []byte) {
 	c.mu.Lock()

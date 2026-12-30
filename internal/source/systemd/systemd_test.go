@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -326,6 +328,36 @@ func TestCollectReportsUnavailable(t *testing.T) {
 	status, lastError := st.statusOf()
 	if status != "unavailable" || lastError != "no bus" {
 		t.Errorf("status = %q, %q, want unavailable with the error", status, lastError)
+	}
+}
+
+func TestConnectTimesOutOnAHangingBus(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "bus.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if conn, err := listener.Accept(); err == nil {
+			accepted <- conn
+		}
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	bus := NewBus(socket)
+	if err := bus.Connect(ctx); err == nil {
+		t.Fatal("Connect() error = nil, want a timeout")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("Connect() took %v, want it bounded by the context", elapsed)
+	}
+	select {
+	case conn := <-accepted:
+		conn.Close()
+	default:
 	}
 }
 

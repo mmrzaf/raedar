@@ -456,10 +456,10 @@ func checkHostName(s string) error {
 	return nil
 }
 
-// checkDomain checks a domain name such as example.com or *.example.com.
+// checkDomain checks an exact domain name such as example.com. Wildcards are
+// rejected because a certificate check needs a concrete hostname for SNI.
 func checkDomain(s string) error {
-	name := strings.TrimPrefix(s, "*.")
-	for _, label := range strings.Split(name, ".") {
+	for _, label := range strings.Split(s, ".") {
 		if !validLabel(label) {
 			return errors.New("must be a domain name, for example example.com")
 		}

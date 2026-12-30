@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"math"
 	"slices"
 	"sort"
 	"time"
@@ -11,6 +12,14 @@ import (
 	"github.com/mmrzaf/raedar/internal/sourcestatus"
 	"github.com/mmrzaf/raedar/internal/store"
 )
+
+// hostSampleMaxAge is how old the newest host sample may be before the memory
+// rule stops trusting it. The host collector writes one sample every minute.
+const hostSampleMaxAge = 3 * time.Minute
+
+// maxForecastDays clamps a projection so a tiny growth rate cannot produce an
+// overflowing or non-finite duration.
+const maxForecastDays = 365 * 100
 
 // hostReadings evaluates the host rules.
 func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
@@ -28,9 +37,10 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 		}
 		latest := samples[len(samples)-1]
 		usage := diskUsage(latest)
-		readings = append(readings, diskReading(RuleHostDisk, name, usage, e.cfg, s.open, "filesystem almost full"))
+		growth, growthKnown := diskGrowthPerDay(samples)
+		readings = append(readings, diskReading(RuleHostDisk, name, usage, latest, growth, growthKnown, e.cfg, s.open, "filesystem almost full"))
 		inodes := inodeUsage(latest)
-		readings = append(readings, diskReading(RuleHostInodes, name, inodes, e.cfg, s.open, "inodes almost full"))
+		readings = append(readings, diskReading(RuleHostInodes, name, inodes, latest, growth, growthKnown, e.cfg, s.open, "inodes almost full"))
 		if usage >= float64(e.cfg.Rules.DiskCrit) {
 			critical[name] = true
 		}
@@ -47,25 +57,28 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 		}
 		readings = append(readings, forecast)
 	}
-	if s.host != nil && s.host.MemTotal > 0 {
-		available := 100 * float64(s.host.MemAvailable) / float64(s.host.MemTotal)
-		readings = append(readings, reading{
-			rule:         RuleHostMemory,
-			subject:      e.cfg.HostName,
-			severity:     store.SeverityWarning,
-			firing:       available < float64(e.cfg.Rules.HostMemoryMinAvailable),
-			alerts:       true,
-			openAfter:    hostMemoryOpenAfter,
-			resolveAfter: e.cfg.Rules.ResolveAfter,
-			summary:      "available memory low",
-			details: map[string]any{
-				"available_percent": available,
-				"available_bytes":   s.host.MemAvailable,
-				"total_bytes":       s.host.MemTotal,
-				"threshold":         float64(e.cfg.Rules.HostMemoryMinAvailable),
-			},
-		})
+	memory := reading{
+		rule:         RuleHostMemory,
+		subject:      e.cfg.HostName,
+		severity:     store.SeverityWarning,
+		alerts:       true,
+		openAfter:    hostMemoryOpenAfter,
+		resolveAfter: e.cfg.Rules.ResolveAfter,
+		summary:      "available memory low",
 	}
+	if s.host == nil || s.host.MemTotal <= 0 || now.Sub(s.host.TS) > hostSampleMaxAge {
+		memory.unknown = true
+	} else {
+		available := 100 * float64(s.host.MemAvailable) / float64(s.host.MemTotal)
+		memory.firing = available < float64(e.cfg.Rules.HostMemoryMinAvailable)
+		memory.details = map[string]any{
+			"available_percent": available,
+			"available_bytes":   s.host.MemAvailable,
+			"total_bytes":       s.host.MemTotal,
+			"threshold":         float64(e.cfg.Rules.HostMemoryMinAvailable),
+		}
+	}
+	readings = append(readings, memory)
 	return readings
 }
 
@@ -74,7 +87,7 @@ func (e *Engine) hostReadings(now time.Time, s *snapshot) []reading {
 const diskMargin = 2
 
 // diskReading evaluates host.disk or host.inodes for one filesystem.
-func diskReading(rule, subject string, usage float64, cfg *config.Config, open map[store.IncidentKey]store.Incident, summary string) reading {
+func diskReading(rule, subject string, usage float64, sample store.DiskMinute, growth float64, growthKnown bool, cfg *config.Config, open map[store.IncidentKey]store.Incident, summary string) reading {
 	warn := float64(cfg.Rules.DiskWarn)
 	crit := float64(cfg.Rules.DiskCrit)
 	incident, isOpen := open[store.IncidentKey{Rule: rule, Subject: subject}]
@@ -82,6 +95,26 @@ func diskReading(rule, subject string, usage float64, cfg *config.Config, open m
 	severity := store.SeverityWarning
 	if usage >= crit || isOpen && incident.Severity == store.SeverityCritical && usage >= crit-diskMargin {
 		severity = store.SeverityCritical
+	}
+	details := map[string]any{
+		"usage":       usage,
+		"threshold":   warn,
+		"critical":    crit,
+		"used_bytes":  sample.UsedBytes,
+		"size_bytes":  sample.SizeBytes,
+		"avail_bytes": sample.AvailBytes,
+	}
+	if rule == RuleHostInodes {
+		free := sample.Inodes - sample.InodesUsed
+		if free < 0 {
+			free = 0
+		}
+		details["inodes_used"] = sample.InodesUsed
+		details["inodes_total"] = sample.Inodes
+		details["avail_inodes"] = free
+	}
+	if growthKnown {
+		details["growth_bytes_per_day"] = growth
 	}
 	return reading{
 		rule:         rule,
@@ -92,12 +125,22 @@ func diskReading(rule, subject string, usage float64, cfg *config.Config, open m
 		openSamples:  2,
 		resolveAfter: 0,
 		summary:      summary,
-		details: map[string]any{
-			"usage":     usage,
-			"threshold": warn,
-			"critical":  crit,
-		},
+		details:      details,
 	}
+}
+
+// diskGrowthPerDay returns the filesystem's growth in bytes per day over the
+// sampled history, reporting false when the samples do not span time.
+func diskGrowthPerDay(samples []store.DiskMinute) (float64, bool) {
+	if len(samples) < 2 {
+		return 0, false
+	}
+	first, latest := samples[0], samples[len(samples)-1]
+	hours := latest.TS.Sub(first.TS).Hours()
+	if hours <= 0 {
+		return 0, false
+	}
+	return float64(latest.UsedBytes-first.UsedBytes) / hours * 24, true
 }
 
 // forecastReading evaluates host.disk_forecast for one filesystem.
@@ -117,12 +160,19 @@ func (e *Engine) forecastReading(name string, samples []store.DiskMinute, cfg *c
 	if _, isOpen := open[store.IncidentKey{Rule: RuleHostDiskForecast, Subject: name}]; isOpen {
 		limit = horizon * 3 / 2
 	}
-	var projection time.Duration
 	projecting := growthPerHour > 0
+	var daysUntilFull float64
 	if projecting {
-		projection = time.Duration(float64(latest.AvailBytes) / growthPerHour * float64(time.Hour))
+		days := float64(latest.AvailBytes) / growthPerHour / 24
+		if math.IsNaN(days) || math.IsInf(days, 0) || days > maxForecastDays {
+			days = maxForecastDays
+		}
+		if days < 0 {
+			days = 0
+		}
+		daysUntilFull = days
 	}
-	firing := usage >= diskForecastMinUsage && projecting && projection <= limit
+	firing := usage >= diskForecastMinUsage && projecting && daysUntilFull <= limit.Hours()/24
 	details := map[string]any{
 		"used_bytes":           latest.UsedBytes,
 		"size_bytes":           latest.SizeBytes,
@@ -131,7 +181,7 @@ func (e *Engine) forecastReading(name string, samples []store.DiskMinute, cfg *c
 		"growth_bytes_per_day": growthPerHour * 24,
 	}
 	if projecting {
-		details["days_until_full"] = projection.Hours() / 24
+		details["days_until_full"] = daysUntilFull
 	}
 	return reading{
 		rule:         RuleHostDiskForecast,

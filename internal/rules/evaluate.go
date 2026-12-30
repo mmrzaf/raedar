@@ -58,6 +58,10 @@ type slotInfo struct {
 	health   string
 	state    string
 	running  bool
+	// stateKnown reports whether the container state came from Docker. A
+	// container loaded from the database before the first resync has no state
+	// until Docker answers.
+	stateKnown bool
 	// startedAt is when the container last started, zero when unknown.
 	startedAt time.Time
 }
@@ -188,6 +192,10 @@ func (s *snapshot) fillModel() {
 				info.state = slot.Container.State
 				info.running = slot.Container.State == "running"
 				info.startedAt = slot.Container.StartedAt
+				info.stateKnown = slot.Container.State != ""
+			} else {
+				// A slot without a container is known to have none.
+				info.stateKnown = true
 			}
 			s.slots[slot.ID] = info
 		}
@@ -468,12 +476,13 @@ func (e *Engine) containerReadings(now time.Time, s *snapshot) []reading {
 			appID:        slot.appID,
 			slotID:       idOf(slot.slotID),
 			severity:     severity,
-			firing:       slot.running && slot.health == "unhealthy",
+			firing:       slot.stateKnown && slot.running && slot.health == "unhealthy",
 			alerts:       slot.alerts,
 			openAfter:    unhealthyOpenAfter,
 			resolveAfter: e.cfg.Rules.ResolveAfter,
 			summary:      "health check failing",
 			details:      map[string]any{"health": slot.health},
+			unknown:      !slot.stateKnown,
 		})
 		readings = append(readings, e.memoryReading(slot, s))
 		readings = append(readings, e.restartingReading(now, slot, s))
@@ -555,6 +564,10 @@ func (e *Engine) stoppedReading(slot *slotInfo, s *snapshot, severity store.Seve
 		openAfter:    stoppedOpenAfter,
 		resolveAfter: 0,
 		summary:      "container stopped after a crash",
+		unknown:      !slot.stateKnown,
+	}
+	if !slot.stateKnown {
+		return reading
 	}
 	var last *store.Event
 	for i := range s.crashes[slot.slotID] {

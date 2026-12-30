@@ -220,7 +220,7 @@ func (s *Source) Run(ctx context.Context) error {
 			if err := s.Dispatcher.SendReply(ctx, result); err != nil {
 				s.Logger.Warn("send reply",
 					slog.Int64("chat", msg.ChatID),
-					slog.String("error", err.Error()))
+					slog.String("error", notify.SafeError(err).Error()))
 			}
 		}
 		if failed {
@@ -242,7 +242,7 @@ func (s *Source) pull(ctx context.Context, offset int64) ([]Message, int64, erro
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, offset, fmt.Errorf("build getUpdates: %w", err)
+		return nil, offset, fmt.Errorf("build getUpdates: %w", notify.SafeError(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	response, err := s.HTTP.Do(request)

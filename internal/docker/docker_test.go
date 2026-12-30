@@ -290,6 +290,7 @@ func TestLogsQueryOptions(t *testing.T) {
 	logs, err := client.Logs(context.Background(), containerID, LogOptions{
 		Follow: true,
 		Since:  time.Unix(1725000000, 0),
+		Until:  time.Unix(1725003600, 0),
 	})
 	if err != nil {
 		t.Fatalf("Logs() error = %v", err)
@@ -299,8 +300,8 @@ func TestLogsQueryOptions(t *testing.T) {
 		t.Fatalf("read logs: %v", err)
 	}
 	last := server.uris()[len(server.uris())-1]
-	if last != "/v1.46/containers/"+containerID+"/logs?follow=1&since=1725000000&stderr=1&stdout=1" {
-		t.Errorf("last request = %q, want follow and since", last)
+	if last != "/v1.46/containers/"+containerID+"/logs?follow=1&since=1725000000&stderr=1&stdout=1&until=1725003600" {
+		t.Errorf("last request = %q, want follow, since and until", last)
 	}
 }
 

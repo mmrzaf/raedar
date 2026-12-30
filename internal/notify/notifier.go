@@ -84,9 +84,17 @@ type Notifier struct {
 	// reach records whether each channel can be reached.
 	reach map[Kind]*sourcestatus.Reporter
 
-	// workMu serializes the planner and the dispatcher. They run from the
-	// rules goroutine and the background loop, and both may send a page.
+	// workMu serializes the planner and the dispatcher, which run in the
+	// background loop.
 	workMu sync.Mutex
+
+	// queueMu protects the incident IDs hinting the planner. IncidentsChanged
+	// only queues them and wakes Run, so rule evaluation never waits on a
+	// delivery. The durable state lives in PostgreSQL and the periodic
+	// planner reconciles everything even if a hint is coalesced.
+	queueMu sync.Mutex
+	queued  map[int64]struct{}
+	wake    chan struct{}
 
 	mu              sync.Mutex
 	lastPageAt      time.Time
@@ -156,6 +164,8 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		channels:   newChannels(cfg, proxied, direct, clock),
 		limiters:   make(map[Kind]*limiter),
 		reach:      make(map[Kind]*sourcestatus.Reporter),
+		queued:     make(map[int64]struct{}),
+		wake:       make(chan struct{}, 1),
 		lastPageAt: clock.Now(),
 	}
 	notifier.formatter = formatter{
@@ -198,23 +208,73 @@ func silentFrom(at *config.TimeOfDay) *time.Time {
 }
 
 // IncidentsChanged hints the planner about the incidents one evaluation
-// changed, then runs the dispatcher once so a fresh page goes out without
-// waiting for the next tick. The periodic planner is the real guarantee; this
-// only lowers latency.
+// changed without running any database or network work here. The periodic
+// planner is the real guarantee; the hint only lowers latency, so rule
+// evaluation never waits on delivery and a slow channel cannot delay it.
 func (n *Notifier) IncidentsChanged(ctx context.Context, changes []rules.Change) {
 	if len(changes) == 0 {
 		return
 	}
-	n.workMu.Lock()
-	defer n.workMu.Unlock()
-	n.reconcileChanges(ctx, changes)
-	n.deliverDue(ctx)
+	n.queueMu.Lock()
+	if n.queued == nil {
+		n.queued = make(map[int64]struct{})
+	}
+	for _, change := range changes {
+		if change.Incident.ID != 0 {
+			n.queued[change.Incident.ID] = struct{}{}
+		}
+	}
+	if n.wake == nil {
+		n.wake = make(chan struct{}, 1)
+	}
+	wake := n.wake
+	n.queueMu.Unlock()
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+}
+
+// reconcileQueued reads the incidents hinted by IncidentsChanged and applies
+// the planner to them. Their durable state is always read from the store.
+func (n *Notifier) reconcileQueued(ctx context.Context) {
+	n.queueMu.Lock()
+	ids := make([]int64, 0, len(n.queued))
+	for id := range n.queued {
+		ids = append(ids, id)
+	}
+	clear(n.queued)
+	n.queueMu.Unlock()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		incident, err := n.store.IncidentByID(ctx, id)
+		if err != nil {
+			n.logger.Warn("planner: read incident", slog.Int64("incident", id), slog.String("error", err.Error()))
+			continue
+		}
+		if incident == nil {
+			continue
+		}
+		if err := n.reconcileIncident(ctx, *incident); err != nil {
+			n.logger.Warn("planner: reconcile incident", slog.Int64("incident", id), slog.String("error", err.Error()))
+		}
+	}
 }
 
 // Run reconciles and dispatches pages until ctx is done. The startup pass
 // seeds pages from existing incidents and deliveries, so an incident that was
 // opened while Raedar was down (or by an older version) is not forgotten.
 func (n *Notifier) Run(ctx context.Context) error {
+	n.queueMu.Lock()
+	if n.queued == nil {
+		n.queued = make(map[int64]struct{})
+	}
+	if n.wake == nil {
+		n.wake = make(chan struct{}, 1)
+	}
+	wake := n.wake
+	n.queueMu.Unlock()
+
 	n.workMu.Lock()
 	n.reconcileAll(ctx)
 	n.deliverDue(ctx)
@@ -228,6 +288,11 @@ func (n *Notifier) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-wake:
+			n.workMu.Lock()
+			n.reconcileQueued(ctx)
+			n.deliverDue(ctx)
+			n.workMu.Unlock()
 		case <-dispatch.C:
 			n.workMu.Lock()
 			n.deliverDue(ctx)
@@ -351,8 +416,10 @@ func (n *Notifier) sendDirect(ctx context.Context, channel Channel, kind store.D
 		if id == 0 {
 			continue
 		}
-		delivery := store.Delivery{ID: id, Kind: kind, Channel: string(channel.Kind()),
-			Recipient: recipient, Attempts: 1}
+		delivery := store.Delivery{
+			ID: id, Kind: kind, Channel: string(channel.Kind()),
+			Recipient: recipient, Attempts: 1,
+		}
 		if sendErr != nil {
 			text := SafeError(sendErr).Error()
 			delivery.Status = "failed"
@@ -497,7 +564,7 @@ func Test(ctx context.Context, cfg *config.Config, logger *slog.Logger, clock cl
 			continue
 		}
 		matched = true
-		results = append(results, TestResult{Channel: kind, Err: channels[kind].Send(ctx, message)})
+		results = append(results, TestResult{Channel: kind, Err: SafeError(channels[kind].Send(ctx, message))})
 	}
 	if only != "" && !matched {
 		return nil, fmt.Errorf("channel %q is not configured", only)

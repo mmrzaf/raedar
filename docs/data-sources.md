@@ -138,7 +138,7 @@ A unit entering or leaving the `failed` state is recorded as an event. Only unit
 
 ## TLS
 
-For every domain of every TLS route of a running container (and every domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. It runs every 6 hours per domain, spread over time, and right after a new domain appears. A check that got no certificate is repeated after 2 minutes.
+For every exact domain of every TLS route of a running container (and every exact domain in `RAEDAR_TLS_DOMAINS`), Raedar opens a TLS connection to Traefik with that domain as SNI and reads the certificate Traefik serves. Wildcard patterns are not checkable hostnames and are left out. It runs every 6 hours per domain, spread over time, and right after a new domain appears. A check that got no certificate is repeated after 2 minutes.
 
 | Status | Meaning |
 |---|---|

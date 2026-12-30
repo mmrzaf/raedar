@@ -146,7 +146,7 @@ func (c *telegramChannel) SendReply(ctx context.Context, chatID, text string) er
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.apiURL+"/bot"+c.token+"/sendMessage", strings.NewReader(form.Encode()))
 	if err != nil {
-		return fmt.Errorf("build Telegram reply: %w", err)
+		return fmt.Errorf("build Telegram reply: %w", SafeError(err))
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	var response sendMessageResponse
@@ -189,7 +189,7 @@ func (c *telegramChannel) SendEach(ctx context.Context, message Message, chats [
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost,
 			c.apiURL+"/bot"+c.token+"/sendMessage", strings.NewReader(form.Encode()))
 		if err != nil {
-			results = append(results, chatSend{chatID: chatID, err: fmt.Errorf("build Telegram request: %w", err)})
+			results = append(results, chatSend{chatID: chatID, err: fmt.Errorf("build Telegram request: %w", SafeError(err))})
 			continue
 		}
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -291,7 +291,7 @@ func (c *httpSMSChannel) sendOne(ctx context.Context, recipient, text string) er
 	body, contentType := c.encode(recipient, text)
 	request, err := http.NewRequestWithContext(ctx, c.method, endpoint, strings.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build SMS request: %w", err)
+		return fmt.Errorf("build SMS request: %w", SafeError(err))
 	}
 	for _, header := range c.headers {
 		request.Header.Set(header.Name, header.Value)
@@ -354,7 +354,7 @@ func (c *webhookChannel) ChatIDs() []string { return nil }
 func (c *webhookChannel) Send(ctx context.Context, message Message) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(message.Document))
 	if err != nil {
-		return fmt.Errorf("build webhook request: %w", err)
+		return fmt.Errorf("build webhook request: %w", SafeError(err))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if c.secret != "" {

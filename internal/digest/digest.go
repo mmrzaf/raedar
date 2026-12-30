@@ -33,9 +33,14 @@ func New(st *store.Store, cfg *config.Config, logger *slog.Logger, clock clock.C
 // Text composes the digest of the previous 24 hours.
 func (c *Composer) Text(ctx context.Context) (string, error) {
 	now := c.clock.Now()
-	from := now.Add(-24 * time.Hour)
-	previousFrom := from.Add(-24 * time.Hour)
 	location := c.cfg.Location
+	// The digest runs on the hour, before the hourly rollup at :05, so roll
+	// up the complete hours first; otherwise the last hour before the cutoff
+	// is still missing from the hourly tables.
+	if _, err := c.store.Rollup(ctx, now, location, c.cfg.Retention.Minute); err != nil {
+		return "", fmt.Errorf("roll up hours for the digest: %w", err)
+	}
+	from := now.Add(-24 * time.Hour)
 	var lines []string
 	lines = append(lines, fmt.Sprintf("Raedar digest — %s — %s", c.cfg.HostName, now.In(location).Format("2006-01-02")))
 
@@ -77,11 +82,12 @@ func (c *Composer) Text(ctx context.Context) (string, error) {
 		}
 	}
 
-	today, err := c.store.AppDayStats(ctx, from, now)
+	dayFrom, dayPreviousFrom, dayTo := appDayWindow(now, location)
+	today, err := c.store.AppDayStats(ctx, dayFrom, dayTo)
 	if err != nil {
 		return "", err
 	}
-	yesterday, err := c.store.AppDayStats(ctx, previousFrom, from)
+	yesterday, err := c.store.AppDayStats(ctx, dayPreviousFrom, dayFrom)
 	if err != nil {
 		return "", err
 	}
@@ -113,6 +119,17 @@ func (c *Composer) Text(ctx context.Context) (string, error) {
 	}
 	lines = append(lines, unitLines(units)...)
 	return strings.Join(lines, "\n"), nil
+}
+
+// appDayWindow returns the 24 complete local hours before the current local
+// hour, and the 24 hours before them. Hourly rows start on local hour
+// boundaries, so the digest cuts its comparison at the same boundary instead
+// of a fractional timestamp in the current hour.
+func appDayWindow(now time.Time, location *time.Location) (from, previousFrom, to time.Time) {
+	to = store.TruncateLocalHour(now, location)
+	from = to.Add(-24 * time.Hour)
+	previousFrom = from.Add(-24 * time.Hour)
+	return from, previousFrom, to
 }
 
 // headline returns the first line of the digest.

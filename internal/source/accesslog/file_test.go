@@ -318,6 +318,38 @@ func TestFollowerReadsFromTheStartAfterATruncationWhileStopped(t *testing.T) {
 	assertLines(t, followerLines(t, reader), []string{"new-1"})
 }
 
+func TestFollowerSkipsAnOversizedLine(t *testing.T) {
+	huge := strings.Repeat("x", maxLineBytes+64)
+	path := writeFile(t, "first", huge, "after")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	reader, _, err := openFollower(path, &filePosition{Inode: inodeOf(info), Offset: 0})
+	if err != nil {
+		t.Fatalf("openFollower() error = %v", err)
+	}
+	defer reader.close()
+	text, _, err := reader.next()
+	if err != nil || text != "first" {
+		t.Fatalf("next() = %q, %v; want first", text, err)
+	}
+	text, position, err := reader.next()
+	if !errors.Is(err, errLineTooLong) || text != "" {
+		t.Fatalf("next() over the long line = %q, %v; want errLineTooLong", text, err)
+	}
+	if position.Offset != lineEnd(t, path, 2) {
+		t.Errorf("position offset = %d, want %d after the skipped line", position.Offset, lineEnd(t, path, 2))
+	}
+	text, _, err = reader.next()
+	if err != nil || text != "after" {
+		t.Fatalf("next() after the long line = %q, %v; want after", text, err)
+	}
+	if len(reader.pending) != 0 {
+		t.Errorf("pending = %d bytes after the oversized line, want empty", len(reader.pending))
+	}
+}
+
 func TestFollowerReportsAMissingFile(t *testing.T) {
 	_, _, err := openFollower(filepath.Join(t.TempDir(), "missing.log"), nil)
 	if err == nil {

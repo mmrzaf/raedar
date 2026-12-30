@@ -129,7 +129,7 @@ Context added when available:
 | The path pattern with the most 5xx responses in the window | `route.errors` |
 | The path pattern with the highest p95 among patterns with at least 10 requests | `route.slow` |
 | Exit code and out-of-memory kill | `container.crashed`, `container.restarting`, `container.stopped` |
-| Free space and growth over the last 24 hours | `host.disk`, `host.disk_forecast` |
+| Free space or free inodes and, for filesystems, growth over the last 24 hours | `host.disk`, `host.inodes`, `host.disk_forecast` |
 | Unit result and exit status | `host.unit_failed` |
 | Issuer and expiry date | certificate rules |
 

@@ -3,6 +3,7 @@ package systemd
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"time"
 
@@ -33,8 +34,11 @@ type unitStatus struct {
 	JobPath     dbus.ObjectPath
 }
 
-// readTimeout bounds one read of every unit.
+// readTimeout bounds one read of every unit, including connecting.
 const readTimeout = 30 * time.Second
+
+// connectTimeout bounds connecting and authenticating to the system bus.
+const connectTimeout = 5 * time.Second
 
 // Bus reads unit state from the system bus. It connects when it is first used
 // and again after the connection was lost, for example because the host's
@@ -49,21 +53,52 @@ func NewBus(socketPath string) *Bus {
 	return &Bus{socketPath: socketPath}
 }
 
-// Connect opens the connection unless it is open.
-func (r *Bus) Connect() error {
+// Connect opens the connection unless it is open, bounded by the optional
+// context and connectTimeout. The connection itself outlives the handshake
+// context.
+func (r *Bus) Connect(contexts ...context.Context) error {
 	if r.conn != nil && r.conn.Connected() {
 		return nil
 	}
 	r.Close()
-	conn, err := dbus.Dial("unix:path=" + r.socketPath)
+	ctx := context.Background()
+	if len(contexts) > 0 && contexts[0] != nil {
+		ctx = contexts[0]
+	}
+	ctx, cancel := context.WithTimeout(ctx, connectTimeout)
+	defer cancel()
+	var dialer net.Dialer
+	raw, err := dialer.DialContext(ctx, "unix", r.socketPath)
 	if err != nil {
 		return err
 	}
+	if deadline, ok := ctx.Deadline(); ok {
+		if err := raw.SetDeadline(deadline); err != nil {
+			raw.Close()
+			return err
+		}
+	}
+	conn, err := dbus.NewConn(raw)
+	if err != nil {
+		raw.Close()
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	if err := conn.Auth(nil); err != nil {
+		stop()
 		conn.Close()
 		return err
 	}
 	if err := conn.Hello(); err != nil {
+		stop()
+		conn.Close()
+		return err
+	}
+	if !stop() {
+		conn.Close()
+		return ctx.Err()
+	}
+	if err := raw.SetDeadline(time.Time{}); err != nil {
 		conn.Close()
 		return err
 	}
@@ -82,11 +117,11 @@ func (r *Bus) Close() {
 // ListUnits returns the state of every unit, with the result and exit status
 // of failed services.
 func (r *Bus) ListUnits(ctx context.Context) ([]Unit, error) {
-	if err := r.Connect(); err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
+	if err := r.Connect(ctx); err != nil {
+		return nil, err
+	}
 	var listed []unitStatus
 	manager := r.conn.Object(busName, managerPath)
 	if err := manager.CallWithContext(ctx, managerInterface+".ListUnits", 0).Store(&listed); err != nil {
