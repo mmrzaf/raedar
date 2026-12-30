@@ -4,6 +4,27 @@ All notable changes to Raedar are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.1] - 2026-12-30
+
+### Fixed
+
+- Notification delivery no longer delays rule evaluation, and an escalation
+  waiting for delivery still sends the resolution to the channel that got the
+  opening.
+- The access log commits a line's measurement and reader position together,
+  bounds line buffering and records skipped oversized lines as gaps.
+- A persisted container with no Docker state no longer fires or resolves
+  container rules, and host memory ignores stale samples.
+- Disk and inode messages include free space or free inodes, disk messages
+  include growth, and the disk forecast no longer overflows on tiny growth.
+- The digest includes the last complete hour before its cutoff, and the logs
+  API honours `until`, reports windows over the size limit and sends
+  `no-store`.
+- Outbound request build errors redact secrets, systemd D-Bus connections time
+  out, and wildcard domains are skipped by TLS checks.
+- Unknown disk subjects return 404, silence forms compare the origin scheme,
+  and the web server has read and idle timeouts.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added
