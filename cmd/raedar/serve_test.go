@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"testing"
 	"time"
 
@@ -136,6 +137,17 @@ type fakeSamples struct {
 
 func (f fakeSamples) LatestHostSample(context.Context) (*store.HostMinute, error) {
 	return f.sample, f.err
+}
+
+func TestHTTPServerHasReadAndIdleTimeouts(t *testing.T) {
+	server := newHTTPServer(":8080", http.NewServeMux(), context.Background())
+	if server.ReadHeaderTimeout <= 0 || server.ReadTimeout <= 0 || server.IdleTimeout <= 0 {
+		t.Errorf("server timeouts = header %v, read %v, idle %v; want all set",
+			server.ReadHeaderTimeout, server.ReadTimeout, server.IdleTimeout)
+	}
+	if server.WriteTimeout != 0 {
+		t.Errorf("WriteTimeout = %v, want unset so log streams stay open", server.WriteTimeout)
+	}
 }
 
 func TestDatabaseWritable(t *testing.T) {

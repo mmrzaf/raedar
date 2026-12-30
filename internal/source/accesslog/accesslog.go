@@ -35,6 +35,9 @@ const (
 	// reconnectInterval is how long container mode waits while there is no
 	// Traefik container to follow.
 	reconnectInterval = 10 * time.Second
+	// maxLineBytes caps how much of one line is buffered. A longer line is
+	// skipped and recorded as a gap instead of growing memory without bound.
+	maxLineBytes = 1 << 20
 )
 
 // Model provides the parts of the host model the source needs.
@@ -63,9 +66,17 @@ type Counter interface {
 	// Add counts one measurement. It waits while the counter cannot take
 	// more, and returns ctx's error when ctx ends first.
 	Add(ctx context.Context, measurement aggregate.Measurement) error
-	// SetPosition records how far the source has read; the position is
-	// written with the next flush.
+	// SetPosition records how far the source has read without a
+	// measurement; the position is written with the next flush. Lines that
+	// produce a measurement are recorded with AddAt when the counter supports
+	// it, so the position and measurement cannot be separated by a flush.
 	SetPosition(position []byte)
+}
+
+// positionedCounter records a measurement and the advanced reader position
+// together. Implementations must apply both in one critical section.
+type positionedCounter interface {
+	AddAt(ctx context.Context, measurement aggregate.Measurement, position []byte) error
 }
 
 // Options configure the source.
@@ -175,20 +186,26 @@ func (s *Source) runFile(ctx context.Context) error {
 				return nil
 			}
 			continue
+		case errors.Is(err, errLineTooLong):
+			at.Time = s.position.Time
+			s.setFilePosition(at)
+			s.recordOversizedLine(ctx)
+			continue
 		case err != nil:
 			return err
 		}
 		line, ok := parseLine([]byte(text))
 		if ok {
 			at.Time = line.Time
-			if err := s.measure(ctx, line); err != nil {
+			if err := s.measure(ctx, line, marshalPosition(at)); err != nil {
 				return err
 			}
+			s.position = &at
 		} else {
 			s.logger.Debug("skipping a line that is not an access log entry")
 			at.Time = s.position.Time
+			s.setFilePosition(at)
 		}
-		s.setFilePosition(at)
 	}
 	return nil
 }
@@ -197,6 +214,23 @@ func (s *Source) runFile(ctx context.Context) error {
 func (s *Source) setFilePosition(position filePosition) {
 	s.position = &position
 	s.counter.SetPosition(marshalPosition(position))
+}
+
+// recordOversizedLine records that a line longer than the buffer was skipped.
+func (s *Source) recordOversizedLine(ctx context.Context) {
+	title := fmt.Sprintf("access log line skipped: longer than %d bytes", maxLineBytes)
+	s.logger.Warn(title)
+	payload := fmt.Appendf(nil, `{"limit_bytes":%d}`, maxLineBytes)
+	if _, err := s.state.AddEvent(ctx, store.Event{
+		TS:       s.clock.Now(),
+		Kind:     store.EventGap,
+		Severity: store.SeverityWarning,
+		Subject:  SourceName,
+		Title:    title,
+		Data:     payload,
+	}); err != nil {
+		s.logger.Warn("record line loss event", slog.String("error", err.Error()))
+	}
 }
 
 // recordLoss records that lines after the saved position could not be read
@@ -280,10 +314,14 @@ func (s *Source) readLogs(ctx context.Context, logs io.ReadCloser) error {
 	// Docker repeats the line the stream was requested from.
 	read := s.lastTime
 	for {
-		text, err := reader.ReadString('\n')
-		if text != "" {
-			if err := s.handleContainerLine(ctx, strings.TrimRight(text, "\r\n"), read); err != nil {
-				return err
+		text, oversized, err := readBoundedLine(reader, maxLineBytes)
+		if oversized {
+			if handleErr := s.handleOversizedContainerLine(ctx, text, read); handleErr != nil {
+				return handleErr
+			}
+		} else if text != "" {
+			if handleErr := s.handleContainerLine(ctx, strings.TrimRight(text, "\r\n"), read); handleErr != nil {
+				return handleErr
 			}
 		}
 		if err != nil {
@@ -291,6 +329,39 @@ func (s *Source) readLogs(ctx context.Context, logs io.ReadCloser) error {
 				return nil
 			}
 			return fmt.Errorf("read container logs: %w", err)
+		}
+	}
+}
+
+// readBoundedLine reads one line, keeping at most limit bytes of it. When the
+// line is longer, the rest up to its newline is discarded and oversized is
+// true; the returned prefix still starts with the line's timestamp.
+func readBoundedLine(reader *bufio.Reader, limit int) (text string, oversized bool, err error) {
+	var buffer []byte
+	for {
+		chunk, readErr := reader.ReadSlice('\n')
+		if !oversized {
+			if len(buffer)+len(chunk) > limit {
+				oversized = true
+			} else {
+				buffer = append(buffer, chunk...)
+			}
+		}
+		switch {
+		case readErr == nil:
+			if oversized {
+				return string(buffer), true, nil
+			}
+			return string(buffer), false, nil
+		case errors.Is(readErr, bufio.ErrBufferFull):
+			continue
+		case errors.Is(readErr, io.EOF):
+			if len(buffer) == 0 && !oversized {
+				return "", false, io.EOF
+			}
+			return string(buffer), oversized, io.EOF
+		default:
+			return "", false, readErr
 		}
 	}
 }
@@ -313,23 +384,53 @@ func (s *Source) handleContainerLine(ctx context.Context, text string, read time
 	if !read.IsZero() && !when.After(read) {
 		return nil
 	}
+	position := marshalPosition(containerPosition{Time: when})
 	if line, ok := parseLine([]byte(rest)); ok {
-		if err := s.measure(ctx, line); err != nil {
+		if err := s.measure(ctx, line, position); err != nil {
 			return err
 		}
+	} else {
+		s.advanceContainer(when, position)
+		return nil
 	}
 	s.lastTime = when
-	s.counter.SetPosition(marshalPosition(containerPosition{Time: when}))
 	return nil
 }
 
-// measure counts one parsed line.
-func (s *Source) measure(ctx context.Context, line Line) error {
+// handleOversizedContainerLine advances past a line that was too long to
+// buffer and records its loss.
+func (s *Source) handleOversizedContainerLine(ctx context.Context, text string, read time.Time) error {
+	stamp, _, found := strings.Cut(text, " ")
+	if !found {
+		return nil
+	}
+	when, err := time.Parse(time.RFC3339Nano, stamp)
+	if err != nil {
+		s.logger.Debug("skipping an oversized container log line without a timestamp")
+		return nil
+	}
+	if !read.IsZero() && !when.After(read) {
+		return nil
+	}
+	s.advanceContainer(when, marshalPosition(containerPosition{Time: when}))
+	s.recordOversizedLine(ctx)
+	return nil
+}
+
+// advanceContainer records a container line that produced no measurement.
+func (s *Source) advanceContainer(when time.Time, position []byte) {
+	s.lastTime = when
+	s.counter.SetPosition(position)
+}
+
+// measure counts one parsed line and advances the reader position to
+// position in the same step when the counter supports it.
+func (s *Source) measure(ctx context.Context, line Line, position []byte) error {
 	route, err := s.model.LookupRoute(ctx, line.RouterName)
 	if err != nil {
 		return err
 	}
-	return s.counter.Add(ctx, aggregate.Measurement{
+	measurement := aggregate.Measurement{
 		RouteID:      route.ID,
 		Time:         line.Time,
 		Method:       line.Method,
@@ -339,7 +440,15 @@ func (s *Source) measure(ctx context.Context, line Line) error {
 		Bytes:        line.Bytes,
 		LatencyMS:    float64(line.Duration) / float64(time.Millisecond),
 		CountLatency: line.countLatency(route.LatencyIgnore),
-	})
+	}
+	if counter, ok := s.counter.(positionedCounter); ok {
+		return counter.AddAt(ctx, measurement, position)
+	}
+	if err := s.counter.Add(ctx, measurement); err != nil {
+		return err
+	}
+	s.counter.SetPosition(position)
+	return nil
 }
 
 // client returns the connected Docker client, connecting when needed.

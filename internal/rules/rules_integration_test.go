@@ -178,8 +178,10 @@ func newTestEnv(t *testing.T) *testEnv {
 	}
 	env.slot = &discovery.Slot{ID: slotID, App: env.app, Key: "api #1", Service: "api", Replica: 1, Container: env.container}
 	env.app.Slots["api #1"] = env.slot
-	env.route = &discovery.Route{ID: routeID, Name: "shop@docker", App: env.app, Kind: "http",
-		Domains: []string{"shop.example.com"}, TLS: true}
+	env.route = &discovery.Route{
+		ID: routeID, Name: "shop@docker", App: env.app, Kind: "http",
+		Domains: []string{"shop.example.com"}, TLS: true,
+	}
 	env.app.Routes["shop@docker"] = env.route
 	env.container.App = env.app
 	env.container.Slot = env.slot
@@ -789,28 +791,31 @@ func TestHostDiskForecastRule(t *testing.T) {
 
 func TestHostMemoryRule(t *testing.T) {
 	env := newTestEnv(t)
-	if err := env.store.InsertHostMinute(context.Background(), store.HostMinute{
-		TS: env.start.Truncate(time.Minute), CPUPercent: 10, Load1: 1, MemTotal: 1000, MemAvailable: 40,
-		SwapTotal: 100, SwapUsed: 1,
-	}); err != nil {
-		t.Fatalf("InsertHostMinute() error = %v", err)
+	sample := func(offset time.Duration, available int64) {
+		t.Helper()
+		env.clock.now = env.start.Add(offset)
+		if err := env.store.InsertHostMinute(context.Background(), store.HostMinute{
+			TS: env.clock.now.Truncate(time.Minute), CPUPercent: 10, Load1: 1, MemTotal: 1000, MemAvailable: available,
+			SwapTotal: 100, SwapUsed: 1,
+		}); err != nil {
+			t.Fatalf("InsertHostMinute() error = %v", err)
+		}
 	}
+	sample(0, 40)
 	env.evaluate(t, 0)
+	sample(4*time.Minute, 40)
 	env.evaluate(t, 4*time.Minute)
 	if env.openIncident(t, RuleHostMemory, env.cfg.HostName) != nil {
 		t.Error("memory incident opened before five minutes")
 	}
+	sample(5*time.Minute, 40)
 	env.evaluate(t, 5*time.Minute)
 	if env.openIncident(t, RuleHostMemory, env.cfg.HostName) == nil {
 		t.Fatal("memory incident did not open after five minutes")
 	}
-	if err := env.store.InsertHostMinute(context.Background(), store.HostMinute{
-		TS: env.start.Truncate(time.Minute).Add(6 * time.Minute), CPUPercent: 10, Load1: 1, MemTotal: 1000,
-		MemAvailable: 500, SwapTotal: 100, SwapUsed: 1,
-	}); err != nil {
-		t.Fatalf("InsertHostMinute() error = %v", err)
-	}
+	sample(10*time.Minute, 500)
 	env.evaluate(t, 10*time.Minute)
+	sample(15*time.Minute, 500)
 	env.evaluate(t, 15*time.Minute)
 	if env.openIncident(t, RuleHostMemory, env.cfg.HostName) != nil {
 		t.Error("memory incident did not resolve once memory was available")

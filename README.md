@@ -28,7 +28,7 @@ Start with the [overview](docs/overview.md), or see [all documents](docs/README.
 
 ## Status
 
-Raedar is stable and in use; 1.1 is the current release line. The design is described in [docs](docs/README.md), and the [changelog](CHANGELOG.md) lists what changed in each release.
+Raedar is stable and in use; 1.2 is the current release line. The design is described in [docs](docs/README.md), and the [changelog](CHANGELOG.md) lists what changed in each release.
 
 ## License
 

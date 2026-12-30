@@ -326,6 +326,29 @@ func TestChannelErrorsDoNotLeakSecrets(t *testing.T) {
 	}
 }
 
+func TestBuildErrorsDoNotLeakSecrets(t *testing.T) {
+	telegram := &telegramChannel{
+		apiURL: "http://[bad", token: "123:secret-token", chatIDs: []string{"42"}, client: http.DefaultClient,
+	}
+	if err := telegram.Send(t.Context(), Message{Text: "hello"}); err == nil || strings.Contains(err.Error(), "secret-token") {
+		t.Errorf("Telegram send build error = %v, want an error without the token", err)
+	}
+	if err := telegram.SendReply(t.Context(), "42", "hello"); err == nil || strings.Contains(err.Error(), "secret-token") {
+		t.Errorf("Telegram reply build error = %v, want an error without the token", err)
+	}
+	sms := &httpSMSChannel{
+		url: "http://[bad/{{api_key}}/send", apiKey: "sms-secret", method: http.MethodGet,
+		to: []string{"+15555550100"}, client: http.DefaultClient,
+	}
+	if err := sms.Send(t.Context(), Message{SMS: "hello"}); err == nil || strings.Contains(err.Error(), "sms-secret") {
+		t.Errorf("SMS build error = %v, want an error without the API key", err)
+	}
+	webhook := &webhookChannel{url: "http://[bad/hook-token", client: http.DefaultClient, clock: &testClock{now: time.Now()}}
+	if err := webhook.Send(t.Context(), Message{Document: []byte(`{}`)}); err == nil || strings.Contains(err.Error(), "hook-token") {
+		t.Errorf("webhook build error = %v, want an error without the URL", err)
+	}
+}
+
 func TestSMSLength(t *testing.T) {
 	f := formatter{host: "host-1", location: time.UTC}
 	incident := store.Incident{
@@ -445,8 +468,10 @@ func TestDefaultSubjectName(t *testing.T) {
 }
 
 func TestWebhookDocument(t *testing.T) {
-	f := formatter{host: "host-1", location: time.UTC, publicURL: "https://raedar.example.com",
-		now: time.Date(2026, 10, 19, 14, 34, 15, 0, time.UTC)}
+	f := formatter{
+		host: "host-1", location: time.UTC, publicURL: "https://raedar.example.com",
+		now: time.Date(2026, 10, 19, 14, 34, 15, 0, time.UTC),
+	}
 	incident := store.Incident{
 		ID: 812, Rule: "route.errors", Subject: "shop@docker", Severity: "warning",
 		OpenedAt: time.Date(2026, 10, 19, 14, 32, 0, 0, time.UTC), Summary: "5xx errors",
@@ -514,6 +539,30 @@ func TestMessagesSayEachFactOnce(t *testing.T) {
 		text := f.text(group{kind: store.DeliveryOpened, incidents: []store.Incident{incident}})
 		if got := strings.Count(text, test.fact); got != 1 {
 			t.Errorf("%s: %q appears %d times in %q, want once", rule, test.fact, got, text)
+		}
+	}
+}
+
+func TestDiskMessagesIncludeFreeAndGrowth(t *testing.T) {
+	f := formatter{host: "host-1", location: time.UTC, now: time.Now()}
+	disk := store.Incident{
+		ID: 1, Rule: "host.disk", Subject: "/", Severity: "warning", Summary: "filesystem almost full",
+		Details: []byte(`{"usage":0.91,"avail_bytes":10737418240,"growth_bytes_per_day":5368709120}`),
+	}
+	text := f.text(group{kind: store.DeliveryOpened, incidents: []store.Incident{disk}})
+	for _, want := range []string{"91.0% used", "free 10.0 GB", "grown 5.0 GB in 24 hours"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("host.disk text = %q, want %q", text, want)
+		}
+	}
+	inodes := store.Incident{
+		ID: 2, Rule: "host.inodes", Subject: "/", Severity: "warning", Summary: "inodes almost full",
+		Details: []byte(`{"usage":0.91,"avail_inodes":900}`),
+	}
+	text = f.text(group{kind: store.DeliveryOpened, incidents: []store.Incident{inodes}})
+	for _, want := range []string{"91.0% used", "free 900 inodes"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("host.inodes text = %q, want %q", text, want)
 		}
 	}
 }

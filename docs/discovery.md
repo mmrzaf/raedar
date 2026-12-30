@@ -86,7 +86,7 @@ Routes from the access log have no known rule, so their domains are unknown and 
 
 ### Rule parsing
 
-Domains are taken from the arguments of `Host(...)` and `HostSNI(...)` matchers anywhere in a rule, in both the Traefik v3 form (`` Host(`a.example.com`) || Host(`b.example.com`) ``) and the v2 form (`` Host(`a.example.com`, `b.example.com`) ``). `HostRegexp`, `HostSNIRegexp` and `` HostSNI(`*`) `` contribute no domains. Other matchers (`PathPrefix`, `Method`, …) are kept in the rule text for display only.
+Domains are taken from the exact arguments of `Host(...)` and `HostSNI(...)` matchers anywhere in a rule, in both the Traefik v3 form (`` Host(`a.example.com`) || Host(`b.example.com`) ``) and the v2 form (`` Host(`a.example.com`, `b.example.com`) ``). `HostRegexp`, `HostSNIRegexp`, wildcard hosts (`` Host(`*.example.com`) ``) and `` HostSNI(`*`) `` contribute no domains: a wildcard is not an exact hostname that a certificate or availability check can use. Other matchers (`PathPrefix`, `Method`, …) are kept in the rule text for display only.
 
 ### Route kinds
 

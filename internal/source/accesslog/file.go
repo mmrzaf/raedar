@@ -18,6 +18,10 @@ import (
 // errNoLine reports that the file has no complete line available.
 var errNoLine = errors.New("no complete line")
 
+// errLineTooLong reports that a complete line was longer than the buffer and
+// was skipped; the position returned with it is after the line.
+var errLineTooLong = errors.New("line too long")
+
 // headSize is how many bytes from the start of a file a position checks
 // besides the inode. A deleted file's inode can go at once to the file that
 // replaces it, as when logrotate compresses the rotated file; the first line,
@@ -58,12 +62,13 @@ func (p *filePosition) names(file *os.File) (bool, error) {
 // offset. After a rotation the file that was rotated away is read to its end
 // before the follower moves on to the file that replaced it.
 type follower struct {
-	path    string
-	file    *os.File
-	reader  *bufio.Reader
-	pending []byte
-	inode   uint64
-	offset  int64
+	path       string
+	file       *os.File
+	reader     *bufio.Reader
+	pending    []byte
+	discarding bool
+	inode      uint64
+	offset     int64
 	// head holds the first bytes of the file, min(offset, headSize) of them.
 	head []byte
 
@@ -253,6 +258,9 @@ func (f *follower) next() (string, filePosition, error) {
 		if err == nil {
 			return text, position, nil
 		}
+		if errors.Is(err, errLineTooLong) {
+			return "", position, err
+		}
 		if !errors.Is(err, errNoLine) {
 			return "", filePosition{}, err
 		}
@@ -274,21 +282,35 @@ func (f *follower) next() (string, filePosition, error) {
 
 // position returns where the follower is in the file it reads.
 func (f *follower) position() filePosition {
-	return filePosition{Inode: f.inode, Offset: f.offset,
-		Head: crc32.ChecksumIEEE(f.head), HeadLength: int64(len(f.head))}
+	return filePosition{
+		Inode: f.inode, Offset: f.offset,
+		Head: crc32.ChecksumIEEE(f.head), HeadLength: int64(len(f.head)),
+	}
 }
 
-// readLine reads one complete line from the file being followed.
+// readLine reads one complete line from the file being followed. A line
+// longer than maxLineBytes is discarded up to its newline and reported with
+// errLineTooLong instead of growing pending without bound.
 func (f *follower) readLine() (string, filePosition, error) {
 	for {
 		chunk, err := f.reader.ReadSlice('\n')
-		f.pending = append(f.pending, chunk...)
 		if missing := headSize - len(f.head); missing > 0 {
 			f.head = append(f.head, chunk[:min(missing, len(chunk))]...)
 		}
 		f.offset += int64(len(chunk))
+		if !f.discarding && len(f.pending)+len(chunk) > maxLineBytes {
+			f.discarding = true
+			f.pending = f.pending[:0]
+		}
+		if !f.discarding {
+			f.pending = append(f.pending, chunk...)
+		}
 		switch {
 		case err == nil:
+			if f.discarding {
+				f.discarding = false
+				return "", f.position(), errLineTooLong
+			}
 			text := string(f.pending)
 			f.pending = f.pending[:0]
 			return strings.TrimRight(text, "\r\n"), f.position(), nil
@@ -330,6 +352,7 @@ func (f *follower) checkRotation() error {
 			}
 			f.reader.Reset(f.file)
 			f.pending = f.pending[:0]
+			f.discarding = false
 			f.head = f.head[:0]
 			f.offset = 0
 		}
@@ -355,6 +378,7 @@ func (f *follower) advance() error {
 	f.queue = f.queue[1:]
 	f.reader.Reset(f.file)
 	f.pending = f.pending[:0]
+	f.discarding = false
 	f.inode = inodeOf(info)
 	f.offset = 0
 	f.head = nil

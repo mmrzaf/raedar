@@ -49,9 +49,8 @@ func TestRuleDomains(t *testing.T) {
 			want: []string{"a.example.com", "b.example.com"},
 		},
 		{
-			name: "wildcard host",
+			name: "wildcard host contributes nothing",
 			rule: "Host(`*.example.com`)",
-			want: []string{"*.example.com"},
 		},
 		{
 			name: "double quotes",

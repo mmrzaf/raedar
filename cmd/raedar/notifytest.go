@@ -40,7 +40,7 @@ func runNotifyTest(ctx context.Context, args []string, stdout, stderr io.Writer)
 	for _, result := range results {
 		if result.Err != nil {
 			failed = true
-			fmt.Fprintf(stdout, "%s: failed: %v\n", result.Channel, result.Err)
+			fmt.Fprintf(stdout, "%s: failed: %v\n", result.Channel, notify.SafeError(result.Err))
 			continue
 		}
 		fmt.Fprintf(stdout, "%s: sent\n", result.Channel)

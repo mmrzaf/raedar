@@ -171,21 +171,28 @@ func (n *Notifier) reconcileResolved(ctx context.Context, incident store.Inciden
 	for _, page := range pages {
 		switch page.Status {
 		case store.PagePending:
-			if err := n.store.CancelPage(ctx, page.ID, "resolved before announced"); err != nil {
-				return err
+			if page.AnnouncedAt == nil {
+				if err := n.store.CancelPage(ctx, page.ID, "resolved before announced"); err != nil {
+					return err
+				}
+				continue
 			}
+			// The recipient already received an opening or escalation; a later
+			// pending escalation still owes this channel a resolution.
 		case store.PageAnnounced:
-			page.Status = store.PageResolving
-			page.Kind = store.DeliveryResolved
-			page.DueAt = now
-			page.Reason = "resolved"
-			page.SilenceID = nil
-			if err := n.store.UpdatePage(ctx, page); err != nil {
-				return err
-			}
-			n.logger.Info("resolution queued", slog.Int64("incident", incident.ID),
-				slog.String("channel", page.Channel), slog.String("recipient", page.Recipient))
+		default:
+			continue
 		}
+		page.Status = store.PageResolving
+		page.Kind = store.DeliveryResolved
+		page.DueAt = now
+		page.Reason = "resolved"
+		page.SilenceID = nil
+		if err := n.store.UpdatePage(ctx, page); err != nil {
+			return err
+		}
+		n.logger.Info("resolution queued", slog.Int64("incident", incident.ID),
+			slog.String("channel", page.Channel), slog.String("recipient", page.Recipient))
 	}
 	return nil
 }
@@ -356,8 +363,22 @@ func (n *Notifier) deliverDue(ctx context.Context) {
 			continue
 		}
 		if incident.ResolvedAt != nil && !incident.OneShot && page.Kind != store.DeliveryResolved {
-			n.cancelPage(ctx, page, "resolved before announced", now)
-			continue
+			if page.AnnouncedAt == nil {
+				n.cancelPage(ctx, page, "resolved before announced", now)
+				continue
+			}
+			// A pending escalation on a page that already reached this
+			// recipient becomes the owed resolution; it is not unannounced.
+			page.Status = store.PageResolving
+			page.Kind = store.DeliveryResolved
+			page.DueAt = now
+			page.Reason = "resolved"
+			page.SilenceID = nil
+			if err := n.store.UpdatePage(ctx, page); err != nil {
+				n.logger.Warn("dispatcher: queue resolution", slog.Int64("page", page.ID),
+					slog.String("error", err.Error()))
+				continue
+			}
 		}
 		if incident.ResolvedAt == nil && page.Kind == store.DeliveryResolved {
 			n.cancelPage(ctx, page, "episode reopened", now)
@@ -422,6 +443,9 @@ func (n *Notifier) sendPages(ctx context.Context, pages []sendablePage, now time
 	limit := n.limiters[channel.Kind()]
 	if limit != nil && !limit.allow(now) {
 		for _, item := range pages {
+			if item.page.Reason != "rate limited" {
+				n.recordSuppressed(ctx, item.page, "held", "rate limited", nil, now)
+			}
 			n.reschedule(ctx, item.page, "rate limited", now, now.Add(pageRecheck), nil)
 		}
 		return
@@ -667,8 +691,10 @@ func (n *Notifier) recordSuppressed(ctx context.Context, page store.Page, status
 
 // pageRetryDelay returns the delay after the given number of failed attempts.
 func pageRetryDelay(attempts int) time.Duration {
-	delays := []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute,
-		15 * time.Minute, 30 * time.Minute, time.Hour}
+	delays := []time.Duration{
+		10 * time.Second, time.Minute, 5 * time.Minute,
+		15 * time.Minute, 30 * time.Minute, time.Hour,
+	}
 	if attempts <= 0 {
 		return delays[0]
 	}

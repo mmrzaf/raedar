@@ -367,6 +367,39 @@ func TestSourceSkipsTraefikLogLines(t *testing.T) {
 	}
 }
 
+func TestSourceSkipsOversizedLines(t *testing.T) {
+	lines := sampleLines(t, "sample.log")
+	huge := strings.Repeat("x", maxLineBytes+64)
+	all := []string{lines[0], huge, lines[1]}
+	for name, build := range map[string]func(*testCounter) (*Source, *testState){
+		"file": func(counter *testCounter) (*Source, *testState) {
+			path := writeFile(t, all...)
+			state := &testState{position: positionAtStart(t, path)}
+			return newSource(path, &testModel{routeID: 3}, state, counter), state
+		},
+		"container": func(counter *testCounter) (*Source, *testState) {
+			server := newLogsServer(t, all)
+			model := &testModel{routeID: 3, traefik: discoveryContainerWithID("traefik-container")}
+			state := &testState{}
+			source := New(Options{DockerHost: server.host()}, model, state, counter, discardLogger(), &testClock{now: testBase})
+			return source, state
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			counter := &testCounter{}
+			source, state := build(counter)
+			runUntil(t, source, counter, 2)
+			events := state.recorded()
+			if len(events) != 1 || events[0].Kind != store.EventGap || !strings.Contains(events[0].Title, "longer than") {
+				t.Fatalf("events = %+v, want one gap event for the oversized line", events)
+			}
+			if len(counter.counted()) != 2 {
+				t.Errorf("measurements = %d, want the two valid lines", len(counter.counted()))
+			}
+		})
+	}
+}
+
 func TestSourceWaitsForTheTraefikContainer(t *testing.T) {
 	state := &testState{}
 	source := New(Options{DockerHost: "tcp://127.0.0.1:1"}, &testModel{routeID: 1}, state, &testCounter{}, discardLogger(), &testClock{now: testBase})

@@ -126,6 +126,36 @@ func TestTestClock(t *testing.T) {
 	}
 }
 
+func TestAddAtStoresPositionWithMeasurement(t *testing.T) {
+	clock := newTestClock(testBase.Add(5 * time.Second))
+	aggregator := newTestAggregator(clock)
+	position := []byte(`{"offset":42}`)
+	if err := aggregator.AddAt(t.Context(), Measurement{
+		RouteID: 7, Time: testBase.Add(5 * time.Second), Method: "GET", Path: "/api",
+		Status: 200, LatencyMS: 5, CountLatency: true,
+	}, position); err != nil {
+		t.Fatalf("AddAt() error = %v", err)
+	}
+	if string(aggregator.position) != string(position) || !aggregator.positionNew {
+		t.Errorf("position = %s, positionNew = %v; want %s pending a flush", aggregator.position, aggregator.positionNew, position)
+	}
+	if aggregator.dirty == 0 {
+		t.Error("the measurement was not recorded with its position")
+	}
+	// A line older than retention still advances the reader position, so it is
+	// not read again after a restart.
+	old := testBase.Add(-8 * 24 * time.Hour)
+	next := []byte(`{"offset":43}`)
+	if err := aggregator.AddAt(t.Context(), Measurement{
+		RouteID: 7, Time: old, Method: "GET", Path: "/api", Status: 200,
+	}, next); err != nil {
+		t.Fatalf("AddAt() expired error = %v", err)
+	}
+	if string(aggregator.position) != string(next) || aggregator.expired != 1 {
+		t.Errorf("position = %s, expired = %d; want the skipped line's position recorded", aggregator.position, aggregator.expired)
+	}
+}
+
 func TestAddCountsMinuteAndWindow(t *testing.T) {
 	clock := newTestClock(testBase.Add(5 * time.Second))
 	aggregator := newTestAggregator(clock)

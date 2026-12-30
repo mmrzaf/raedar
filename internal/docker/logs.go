@@ -26,6 +26,8 @@ type LogOptions struct {
 	Timestamps bool
 	// Since starts at this time; the zero time starts at the beginning.
 	Since time.Time
+	// Until stops at this time; the zero time reads to the end.
+	Until time.Time
 	// TTY is the container's Tty setting. Without a TTY the daemon frames the
 	// stream and the framing is removed.
 	TTY bool
@@ -43,6 +45,9 @@ func (c *Client) Logs(ctx context.Context, id string, options LogOptions) (io.Re
 	}
 	if !options.Since.IsZero() {
 		query.Set("since", strconv.FormatInt(options.Since.Unix(), 10))
+	}
+	if !options.Until.IsZero() {
+		query.Set("until", strconv.FormatInt(options.Until.Unix(), 10))
 	}
 	resp, err := c.get(ctx, "/containers/"+url.PathEscape(id)+"/logs", query, true)
 	if err != nil {

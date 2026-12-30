@@ -244,8 +244,8 @@ func variableCases() map[string]valueCase {
 			check: wantString(func(c *Config) string { return c.Docker.TLSCheckAddr }, "traefik:443"),
 		},
 		"RAEDAR_TLS_DOMAINS": {
-			value: "shop.example.com, *.example.com",
-			check: wantStrings(func(c *Config) []string { return c.Docker.TLSDomains }, "shop.example.com", "*.example.com"),
+			value: "shop.example.com, api.example.com",
+			check: wantStrings(func(c *Config) []string { return c.Docker.TLSDomains }, "shop.example.com", "api.example.com"),
 		},
 
 		// Host

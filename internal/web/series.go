@@ -261,6 +261,9 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		}
 		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.HostBin) time.Time { return b.TS }, m.value, every)
 	case subjectDisk:
+		if !s.knownDisk(ref.Subject) {
+			return answer, fmt.Errorf("%w: disk %q", errUnknownSubject, ref.Subject)
+		}
 		m, _ := find(diskMetrics, ref.Metric)
 		answer.Unit = m.unit
 		bins, err := s.store.DiskSeries(ctx, []string{ref.Subject}, timeRange, source, bin)
@@ -270,6 +273,16 @@ func (s *Server) series(ctx context.Context, model *discovery.Model, ref seriesR
 		answer.Points = sampledPoints(timeRange, bin, bins, func(b store.DiskBin) time.Time { return b.TS }, m.value, every)
 	}
 	return answer, nil
+}
+
+// knownDisk reports whether a disk name is configured for monitoring.
+func (s *Server) knownDisk(name string) bool {
+	for _, disk := range s.cfg.Host.Disks {
+		if disk.Name == name {
+			return true
+		}
+	}
+	return false
 }
 
 // routeIDs resolves the routes of an app or route reference.

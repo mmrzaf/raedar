@@ -102,7 +102,7 @@ The screen loads chart data from a small JSON API. It is meant for the UI; it is
 | `GET /api/events?app=…&kind=…&from=…&to=…` | Events and incidents. |
 | `GET /panel?…` and `GET /live` | HTML fragments of the screen: a panel for the same query as `/`, and the parts that refresh. |
 | `GET /api/patterns?series=…&weeks=…` | Heatmap, day profile and trend, with the series unit. Hours and days without data are `null`. |
-| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). `404` for a container that no longer exists. |
+| `GET /api/logs?container=…&since=…&until=…&follow=…` | Container logs from `since` to `until` as text; `until` defaults to four minutes after `since`. With `follow=true`, every line from `since` on as server-sent events, until the client disconnects (`until` is ignored). A non-following window over 8 MiB returns `413`; responses are `no-store`. `404` for a container that no longer exists, `400` for a bad time or `until` before `since`. |
 | `GET /healthz` | `200` when the process is running and the database is reachable. Used by the container healthcheck. |
 
 Apart from the heartbeat receiver and the two silence forms (`POST /silences` and `POST /silences/{id}/delete`, which refuse requests from other origins), every endpoint is `GET`. Raedar has no endpoint that changes anything on the host.

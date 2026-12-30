@@ -425,6 +425,7 @@ func (c *scriptedChannel) Send(ctx context.Context, message Message) error {
 	}
 	return errors.Join(errs...)
 }
+
 func (c *scriptedChannel) SendEach(_ context.Context, _ Message, chats []string) []chatSend {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -441,11 +442,13 @@ func (c *scriptedChannel) SendEach(_ context.Context, _ Message, chats []string)
 	}
 	return results
 }
+
 func (c *scriptedChannel) callsFor(chat string) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.calls[chat]
 }
+
 func (c *scriptedChannel) setOutcome(chat string, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -477,6 +480,8 @@ func newNotifierForStore(t *testing.T, st *fakeStore, clk *testClock, channels .
 		channels:   map[Kind]Channel{},
 		limiters:   map[Kind]*limiter{},
 		reach:      map[Kind]*sourcestatus.Reporter{},
+		queued:     map[int64]struct{}{},
+		wake:       make(chan struct{}, 1),
 		lastPageAt: clk.Now(),
 		formatter:  formatter{host: cfg.HostName, publicURL: cfg.PublicURL, location: time.UTC, now: clk.now},
 	}
@@ -512,6 +517,17 @@ func runNotifierOnce(t *testing.T, n *Notifier) {
 	n.deliverDue(t.Context())
 }
 
+// deliverChanges applies one rules change batch synchronously, as the
+// notifier's background loop does after IncidentsChanged wakes it.
+func deliverChanges(t *testing.T, n *Notifier, changes []rules.Change) {
+	t.Helper()
+	ctx := t.Context()
+	n.workMu.Lock()
+	defer n.workMu.Unlock()
+	n.reconcileChanges(ctx, changes)
+	n.deliverDue(ctx)
+}
+
 func TestNotifierGroupsAndRoutes(t *testing.T) {
 	warning := &fakeChannel{kind: KindTelegram}
 	critical := &fakeChannel{kind: KindSMS}
@@ -523,7 +539,7 @@ func TestNotifierGroupsAndRoutes(t *testing.T) {
 	b.Subject = "other@docker"
 	st.updateIncident(b)
 
-	notifier.IncidentsChanged(t.Context(), []rules.Change{
+	deliverChanges(t, notifier, []rules.Change{
 		{Incident: a, Kind: rules.ChangeOpened},
 		{Incident: b, Kind: rules.ChangeOpened},
 	})
@@ -547,7 +563,7 @@ func TestNotifierSilenceExpiresAndPages(t *testing.T) {
 	})
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
 
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 0 {
 		t.Fatalf("messages = %d, want none while silenced", got)
 	}
@@ -590,7 +606,7 @@ func TestNotifierAutoDeploySilenceSparesCritical(t *testing.T) {
 	critical.Subject = "shop / worker #1"
 	incident := st.addIncident(critical)
 
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("critical messages = %d, want the page immediately", got)
 	}
@@ -609,7 +625,7 @@ func TestNotifierAutoDeploySilenceHoldsWarning(t *testing.T) {
 	warning.Rule = "container.crashed"
 	incident := st.addIncident(warning)
 
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 0 {
 		t.Fatalf("warning messages = %d, want none during the deploy window", got)
 	}
@@ -623,7 +639,7 @@ func TestNotifierAckCancelsPending(t *testing.T) {
 		Reason: "maintenance", StartsAt: clk.Now().Add(-time.Minute), EndsAt: clk.Now().Add(time.Hour),
 	})
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 
 	ackedAt := clk.Now()
 	incident.AckedAt = &ackedAt
@@ -646,7 +662,7 @@ func TestNotifierResolutionOnlyForAnnounced(t *testing.T) {
 	channel := &fakeChannel{kind: KindTelegram}
 	notifier, st, clk := newTestNotifier(t, channel)
 	incident := st.addIncident(testIncident(1, store.SeverityWarning))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("opening messages = %d, want 1", got)
 	}
@@ -654,7 +670,7 @@ func TestNotifierResolutionOnlyForAnnounced(t *testing.T) {
 	resolvedAt := clk.Now().Add(time.Minute)
 	incident.ResolvedAt = &resolvedAt
 	st.updateIncident(incident)
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeResolved}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeResolved}})
 	if got := len(channel.messages()); got != 2 {
 		t.Fatalf("messages = %d, want the resolution", got)
 	}
@@ -673,10 +689,10 @@ func TestNotifierResolutionOnlyForAnnounced(t *testing.T) {
 		Reason: "maintenance", StartsAt: clk2.Now().Add(-time.Minute), EndsAt: clk2.Now().Add(time.Hour),
 	})
 	unannounced := st2.addIncident(testIncident(1, store.SeverityWarning))
-	notifier2.IncidentsChanged(t.Context(), []rules.Change{{Incident: unannounced, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier2, []rules.Change{{Incident: unannounced, Kind: rules.ChangeOpened}})
 	unannounced.ResolvedAt = &resolvedAt
 	st2.updateIncident(unannounced)
-	notifier2.IncidentsChanged(t.Context(), []rules.Change{{Incident: unannounced, Kind: rules.ChangeResolved}})
+	deliverChanges(t, notifier2, []rules.Change{{Incident: unannounced, Kind: rules.ChangeResolved}})
 	if got := len(channel2.messages()); got != 0 {
 		t.Fatalf("messages for an unannounced incident = %d, want none", got)
 	}
@@ -694,7 +710,7 @@ func TestNotifierRestartResumesPendingPage(t *testing.T) {
 		Reason: "maintenance", StartsAt: clk.Now().Add(-time.Minute), EndsAt: clk.Now().Add(5 * time.Minute),
 	})
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 
 	// Simulate a restart after the silence is removed.
 	st.removeSilence(silence.ID)
@@ -711,7 +727,7 @@ func TestNotifierRetriesFailedSend(t *testing.T) {
 	channel := &fakeChannel{kind: KindTelegram, fails: 1}
 	notifier, st, clk := newTestNotifier(t, channel)
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 0 {
 		t.Fatalf("messages = %d, want the first attempt to fail", got)
 	}
@@ -749,7 +765,7 @@ func TestNotifierAppAlertsDisabled(t *testing.T) {
 	incident := testIncident(1, store.SeverityCritical)
 	incident.AppID = &appID
 	st.addIncident(incident)
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 0 {
 		t.Fatalf("messages = %d, want none for an app with alerts disabled", got)
 	}
@@ -775,7 +791,7 @@ func TestNotifierAppAlertsDisabledDropsResolution(t *testing.T) {
 	incident := testIncident(1, store.SeverityCritical)
 	incident.AppID = &appID
 	incident = st.addIncident(incident)
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("opening messages = %d, want 1", got)
 	}
@@ -785,7 +801,7 @@ func TestNotifierAppAlertsDisabledDropsResolution(t *testing.T) {
 	resolved := incident
 	resolved.ResolvedAt = &resolvedAt
 	st.updateIncident(resolved)
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: resolved, Kind: rules.ChangeResolved}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: resolved, Kind: rules.ChangeResolved}})
 	app.Alerts = true
 	runNotifierOnce(t, notifier)
 	if got := len(channel.messages()); got != 1 {
@@ -803,7 +819,7 @@ func TestNotifierCancelsPageRefusedByRecipient(t *testing.T) {
 	}
 	notifier, st, clk := newTestNotifier(t, channel)
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 
 	page := st.pageFor(incident.ID, KindTelegram, "202")
 	if page == nil || page.Status != store.PageCancelled || !strings.HasPrefix(page.Reason, "recipient refused") {
@@ -823,14 +839,14 @@ func TestNotifierEscalationSendsAgain(t *testing.T) {
 	channel := &fakeChannel{kind: KindTelegram}
 	notifier, st, clk := newTestNotifier(t, channel)
 	incident := st.addIncident(testIncident(1, store.SeverityWarning))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("opening messages = %d, want 1", got)
 	}
 	clk.now = clk.now.Add(time.Minute)
 	incident.Severity = store.SeverityCritical
 	st.updateIncident(incident)
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeEscalated}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeEscalated}})
 	messages := channel.messages()
 	if len(messages) != 2 {
 		t.Fatalf("messages = %d, want the escalation", len(messages))
@@ -853,13 +869,23 @@ func TestNotifierRateLimitReschedules(t *testing.T) {
 	second.Subject = "other@docker"
 	st.updateIncident(second)
 
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: first, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: first, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("messages = %d, want the first", got)
 	}
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: second, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: second, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 1 {
 		t.Fatalf("messages = %d, want the second rate limited", got)
+	}
+	var audited bool
+	for _, row := range st.byChannel(KindTelegram) {
+		if row.IncidentID != nil && *row.IncidentID == second.ID && row.Status == "held" &&
+			row.Reason != nil && *row.Reason == "rate limited" {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Error("no held delivery row records that the page was rate limited")
 	}
 	clk.now = clk.now.Add(2 * time.Hour)
 	notifier.workMu.Lock()
@@ -870,6 +896,134 @@ func TestNotifierRateLimitReschedules(t *testing.T) {
 	}
 }
 
+// blockingChannel blocks in Send until released, so a test can tell whether
+// delivery ran on the caller's goroutine.
+type blockingChannel struct {
+	kind    Kind
+	started chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingChannel) Kind() Kind        { return c.kind }
+func (c *blockingChannel) ChatIDs() []string { return nil }
+func (c *blockingChannel) Send(ctx context.Context, _ Message) error {
+	select {
+	case c.started <- struct{}{}:
+	default:
+	}
+	select {
+	case <-c.release:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestNotifierIncidentsChangedDoesNotBlockOnDelivery(t *testing.T) {
+	channel := &blockingChannel{kind: KindTelegram, started: make(chan struct{}, 1), release: make(chan struct{})}
+	notifier, st, _ := newTestNotifier(t, channel)
+	incident := st.addIncident(testIncident(1, store.SeverityCritical))
+	done := make(chan struct{})
+	go func() {
+		notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("IncidentsChanged blocked the caller")
+	}
+	close(channel.release)
+}
+
+func TestNotifierQueuedHintReconcilesAndDelivers(t *testing.T) {
+	channel := &fakeChannel{kind: KindTelegram}
+	notifier, st, _ := newTestNotifier(t, channel)
+	incident := st.addIncident(testIncident(1, store.SeverityCritical))
+	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	if got := len(channel.messages()); got != 0 {
+		t.Fatalf("messages before the dispatcher ran = %d, want none", got)
+	}
+	notifier.workMu.Lock()
+	notifier.reconcileQueued(t.Context())
+	notifier.deliverDue(t.Context())
+	notifier.workMu.Unlock()
+	if got := len(channel.messages()); got != 1 {
+		t.Fatalf("messages after the queued hint = %d, want one", got)
+	}
+}
+
+func TestNotifierEscalationStillOwesResolution(t *testing.T) {
+	channel := &fakeChannel{kind: KindTelegram}
+	notifier, st, clk := newTestNotifier(t, channel)
+	incident := st.addIncident(testIncident(1, store.SeverityWarning))
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	if got := len(channel.messages()); got != 1 {
+		t.Fatalf("opening messages = %d, want 1", got)
+	}
+
+	// The escalation is queued on the announced page and has not been sent.
+	clk.now = clk.now.Add(time.Minute)
+	incident.Severity = store.SeverityCritical
+	st.updateIncident(incident)
+	notifier.workMu.Lock()
+	if err := notifier.reconcileIncident(t.Context(), incident); err != nil {
+		t.Fatalf("reconcileIncident() error = %v", err)
+	}
+	notifier.workMu.Unlock()
+	page := st.pageFor(incident.ID, KindTelegram, "")
+	if page == nil || page.Status != store.PagePending || page.Kind != store.DeliveryEscalated || page.AnnouncedAt == nil {
+		t.Fatalf("page after escalation = %+v, want a pending escalation with the opening recorded", page)
+	}
+
+	// The incident resolves before the escalation goes out. The dispatcher
+	// must send the resolution, not cancel it as unannounced.
+	resolvedAt := clk.now.Add(time.Minute)
+	incident.ResolvedAt = &resolvedAt
+	st.updateIncident(incident)
+	clk.now = resolvedAt
+	notifier.workMu.Lock()
+	notifier.deliverDue(t.Context())
+	notifier.workMu.Unlock()
+	messages := channel.messages()
+	if len(messages) != 2 {
+		t.Fatalf("messages = %d, want the opening and the resolution", len(messages))
+	}
+	if !strings.Contains(messages[1].Text, "resolved") {
+		t.Errorf("second message = %q, want the resolution", messages[1].Text)
+	}
+	if page = st.pageFor(incident.ID, KindTelegram, ""); page == nil || page.Status != store.PageResolved {
+		t.Fatalf("page after resolution = %+v, want resolved", page)
+	}
+}
+
+func TestNotifierReconcileResolvedKeepsAnnouncedEscalation(t *testing.T) {
+	channel := &fakeChannel{kind: KindTelegram}
+	notifier, st, clk := newTestNotifier(t, channel)
+	incident := st.addIncident(testIncident(1, store.SeverityWarning))
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	clk.now = clk.now.Add(time.Minute)
+	incident.Severity = store.SeverityCritical
+	st.updateIncident(incident)
+	notifier.workMu.Lock()
+	if err := notifier.reconcileIncident(t.Context(), incident); err != nil {
+		t.Fatalf("reconcileIncident() error = %v", err)
+	}
+	notifier.workMu.Unlock()
+
+	resolvedAt := clk.now.Add(time.Minute)
+	incident.ResolvedAt = &resolvedAt
+	st.updateIncident(incident)
+	clk.now = resolvedAt
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeResolved}})
+	if page := st.pageFor(incident.ID, KindTelegram, ""); page == nil || page.Status != store.PageResolved {
+		t.Fatalf("page = %+v, want resolved after the owed resolution was sent", page)
+	}
+	if got := len(channel.messages()); got != 2 {
+		t.Fatalf("messages = %d, want the opening and the resolution", got)
+	}
+}
+
 func TestNotifierRecipientIsolation(t *testing.T) {
 	channel := &scriptedChannel{
 		kind: KindTelegram, chatIDs: []string{"101", "202"},
@@ -877,7 +1031,7 @@ func TestNotifierRecipientIsolation(t *testing.T) {
 	}
 	notifier, st, clk := newTestNotifier(t, channel)
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := channel.callsFor("101"); got != 1 {
 		t.Fatalf("chat 101 calls = %d, want 1", got)
 	}
@@ -912,7 +1066,7 @@ func TestNotifierQuietHoursHoldsWarning(t *testing.T) {
 	notifier.gate.QuietFrom, notifier.gate.QuietTo, notifier.gate.QuietZone = &from, &to, time.UTC
 	clk.now = time.Date(2026, 10, 18, 23, 30, 0, 0, time.UTC)
 	incident := st.addIncident(testIncident(1, store.SeverityWarning))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	if got := len(channel.messages()); got != 0 {
 		t.Fatalf("messages = %d, want none during quiet hours", got)
 	}
@@ -941,7 +1095,7 @@ func TestNotifierDigestDoesNotResetStandDown(t *testing.T) {
 		t.Fatalf("lastPageAt = %v after a digest, want it unchanged (%v)", got, before)
 	}
 	incident := st.addIncident(testIncident(1, store.SeverityCritical))
-	notifier.IncidentsChanged(t.Context(), []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
+	deliverChanges(t, notifier, []rules.Change{{Incident: incident, Kind: rules.ChangeOpened}})
 	notifier.mu.Lock()
 	got = notifier.lastPageAt
 	notifier.mu.Unlock()

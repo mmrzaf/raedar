@@ -34,7 +34,7 @@ Raedar validates the whole configuration at startup and exits with a list of eve
 | `RAEDAR_TRAEFIK_CONTAINER` | detected | Name of the Traefik container. See [discovery.md](discovery.md#traefik). |
 | `RAEDAR_ACCESSLOG_PATH` | — | Path of the Traefik access log file inside the Raedar container. When empty, the access log is read from the Traefik container's output. |
 | `RAEDAR_TLS_CHECK_ADDR` | detected | `host:port` where Traefik serves HTTPS, reachable from Raedar, for example `traefik:443`. Detected from the Traefik container's published port 443 and a network both containers share. |
-| `RAEDAR_TLS_DOMAINS` | — | Extra domains to check, for routes defined outside Docker labels. |
+| `RAEDAR_TLS_DOMAINS` | — | Extra exact domains to check, for routes defined outside Docker labels. |
 
 ## Host
 

@@ -314,7 +314,7 @@ func TestCheckDomain(t *testing.T) {
 	runCheckCases(t, checkDomain, []checkCase{
 		{name: "simple", value: "example.com"},
 		{name: "subdomain", value: "shop.example.com"},
-		{name: "wildcard", value: "*.example.com"},
+		{name: "wildcard", value: "*.example.com", wantErr: "domain name"},
 		{name: "single label", value: "example"},
 		{name: "uppercase", value: "Example.COM"},
 		{name: "hyphen", value: "my-shop.example.com"},

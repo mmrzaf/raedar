@@ -252,8 +252,18 @@ func incidentSummary(incident store.Incident) string {
 	case "container.memory":
 		return fmt.Sprintf("memory at %s of the limit (%s of %s)",
 			percent(details["usage"], 0), bytesText(details["used_bytes"]), bytesText(details["limit_bytes"]))
-	case "host.disk", "host.inodes":
-		return fmt.Sprintf("%s used (free %s)", percent(details["usage"], 1), bytesText(details["avail_bytes"]))
+	case "host.disk":
+		line := fmt.Sprintf("%s used", percent(details["usage"], 1))
+		if _, ok := number(details["avail_bytes"]); ok {
+			line += fmt.Sprintf(" (free %s)", bytesText(details["avail_bytes"]))
+		}
+		return line
+	case "host.inodes":
+		line := fmt.Sprintf("%s used", percent(details["usage"], 1))
+		if free, ok := number(details["avail_inodes"]); ok {
+			line += fmt.Sprintf(" (free %s inodes)", humanize.Count(int64(free)))
+		}
+		return line
 	case "host.disk_forecast":
 		if days, ok := number(details["days_until_full"]); ok {
 			return fmt.Sprintf("full in about %.1f days (growing %s a day)", days, bytesText(details["growth_bytes_per_day"]))

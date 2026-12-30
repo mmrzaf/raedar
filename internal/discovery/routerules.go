@@ -81,9 +81,10 @@ func splitRouterLabel(remainder string) (name, field string, ok bool) {
 	return "", "", false
 }
 
-// ruleDomains returns the hostnames in the Host and HostSNI matchers of a
-// Traefik rule, in the order they appear. HostRegexp, HostSNIRegexp and a
-// wildcard HostSNI contribute no domains.
+// ruleDomains returns the exact hostnames in the Host and HostSNI matchers of
+// a Traefik rule, in the order they appear. HostRegexp, HostSNIRegexp and
+// wildcard matchers contribute no domains: a wildcard is not a hostname that
+// can be passed to a certificate or availability check.
 func ruleDomains(rule string) []string {
 	var domains []string
 	seen := make(map[string]bool)
@@ -98,7 +99,7 @@ func ruleDomains(rule string) []string {
 			continue
 		}
 		for _, argument := range arguments {
-			if argument == "*" || argument == "" || seen[argument] {
+			if argument == "" || strings.Contains(argument, "*") || seen[argument] {
 				continue
 			}
 			seen[argument] = true
