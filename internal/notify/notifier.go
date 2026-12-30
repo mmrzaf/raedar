@@ -88,12 +88,12 @@ type Notifier struct {
 	// background loop.
 	workMu sync.Mutex
 
-	// queueMu protects the incident IDs hinting the planner. IncidentsChanged
-	// only queues them and wakes Run, so rule evaluation never waits on a
-	// delivery. The durable state lives in PostgreSQL and the periodic
-	// planner reconciles everything even if a hint is coalesced.
+	// queueMu protects the changes hinting the planner. IncidentsChanged only
+	// queues them and wakes Run, so rule evaluation never waits on a
+	// delivery. Each change keeps the episode it belongs to, so a resolve
+	// followed by a reopen still reconciles the episode that resolved.
 	queueMu sync.Mutex
-	queued  map[int64]struct{}
+	queued  []rules.Change
 	wake    chan struct{}
 
 	mu              sync.Mutex
@@ -164,7 +164,6 @@ func New(cfg *config.Config, st Store, model Model, logger *slog.Logger, clock c
 		channels:   newChannels(cfg, proxied, direct, clock),
 		limiters:   make(map[Kind]*limiter),
 		reach:      make(map[Kind]*sourcestatus.Reporter),
-		queued:     make(map[int64]struct{}),
 		wake:       make(chan struct{}, 1),
 		lastPageAt: clock.Now(),
 	}
@@ -216,12 +215,9 @@ func (n *Notifier) IncidentsChanged(ctx context.Context, changes []rules.Change)
 		return
 	}
 	n.queueMu.Lock()
-	if n.queued == nil {
-		n.queued = make(map[int64]struct{})
-	}
 	for _, change := range changes {
 		if change.Incident.ID != 0 {
-			n.queued[change.Incident.ID] = struct{}{}
+			n.queued = append(n.queued, change)
 		}
 	}
 	if n.wake == nil {
@@ -235,28 +231,23 @@ func (n *Notifier) IncidentsChanged(ctx context.Context, changes []rules.Change)
 	}
 }
 
-// reconcileQueued reads the incidents hinted by IncidentsChanged and applies
-// the planner to them. Their durable state is always read from the store.
+// reconcileQueued applies the planner to the changes IncidentsChanged
+// queued, each with the incident episode it described. The snapshot is used
+// so a resolution queued before a reopen still reaches the old episode's
+// pages.
 func (n *Notifier) reconcileQueued(ctx context.Context) {
 	n.queueMu.Lock()
-	ids := make([]int64, 0, len(n.queued))
-	for id := range n.queued {
-		ids = append(ids, id)
-	}
-	clear(n.queued)
+	queued := n.queued
+	n.queued = nil
 	n.queueMu.Unlock()
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	for _, id := range ids {
-		incident, err := n.store.IncidentByID(ctx, id)
-		if err != nil {
-			n.logger.Warn("planner: read incident", slog.Int64("incident", id), slog.String("error", err.Error()))
-			continue
+	for _, change := range queued {
+		incident := change.Incident
+		if incident.App == "" && incident.AppID != nil {
+			incident.App = n.appName(incident.AppID)
 		}
-		if incident == nil {
-			continue
-		}
-		if err := n.reconcileIncident(ctx, *incident); err != nil {
-			n.logger.Warn("planner: reconcile incident", slog.Int64("incident", id), slog.String("error", err.Error()))
+		if err := n.reconcileIncident(ctx, incident); err != nil {
+			n.logger.Warn("planner: reconcile incident",
+				slog.Int64("incident", incident.ID), slog.String("error", err.Error()))
 		}
 	}
 }
@@ -266,9 +257,6 @@ func (n *Notifier) reconcileQueued(ctx context.Context) {
 // opened while Raedar was down (or by an older version) is not forgotten.
 func (n *Notifier) Run(ctx context.Context) error {
 	n.queueMu.Lock()
-	if n.queued == nil {
-		n.queued = make(map[int64]struct{})
-	}
 	if n.wake == nil {
 		n.wake = make(chan struct{}, 1)
 	}

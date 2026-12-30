@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/url"
 	"reflect"
@@ -465,7 +466,9 @@ func TestAppStatsAcrossApps(t *testing.T) {
 		requests int64
 		s5xx     int64
 	}{
-		{shop, base, 10, 1}, {shop, base.Add(time.Minute), 20, 2}, {blog, base, 5, 0},
+		{shop, base, 10, 1},
+		{shop, base.Add(time.Minute), 20, 2},
+		{blog, base, 5, 0},
 		{shop, base.Add(3 * time.Hour), 99, 9}, // outside the range
 	} {
 		if err := st.FlushBuckets(ctx, Flush{Minutes: []RouteMinute{{
@@ -511,8 +514,10 @@ func TestLatestEvents(t *testing.T) {
 	}
 	base := time.Date(2026, 10, 18, 10, 0, 0, 0, time.UTC)
 	for i := 0; i < 5; i++ {
-		if _, err := st.AddEvent(ctx, Event{TS: base.Add(time.Duration(i) * time.Minute), Kind: EventStarted, Severity: SeverityInfo,
-			Subject: "x", Title: "t", Data: []byte("{}")}); err != nil {
+		if _, err := st.AddEvent(ctx, Event{
+			TS: base.Add(time.Duration(i) * time.Minute), Kind: EventStarted, Severity: SeverityInfo,
+			Subject: "x", Title: "t", Data: []byte("{}"),
+		}); err != nil {
 			t.Fatalf("AddEvent() error = %v", err)
 		}
 	}
@@ -603,8 +608,10 @@ func TestDeployStepsNestUnderTheirDeploy(t *testing.T) {
 	base := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
 	addTo := func(slot int64, kind EventKind, at time.Time, data string, parent *int64) int64 {
 		t.Helper()
-		id, err := st.AddEvent(ctx, Event{TS: at, Kind: kind, Severity: SeverityInfo, AppID: &shop, SlotID: &slot, Subject: "api #1",
-			Title: string(kind), Data: []byte(data), ParentID: parent})
+		id, err := st.AddEvent(ctx, Event{
+			TS: at, Kind: kind, Severity: SeverityInfo, AppID: &shop, SlotID: &slot, Subject: "api #1",
+			Title: string(kind), Data: []byte(data), ParentID: parent,
+		})
 		if err != nil {
 			t.Fatalf("AddEvent() error = %v", err)
 		}
@@ -725,5 +732,36 @@ func TestIncidentsNameTheirApp(t *testing.T) {
 	}
 	if got := open[IncidentKey{"host.disk", "/"}].App; got != "" {
 		t.Errorf("app of a host incident = %q, want none", got)
+	}
+}
+
+func TestFlushBucketsRecordsGapEventsWithPosition(t *testing.T) {
+	st := newStore(t)
+	if err := st.Migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	position := []byte(`{"offset":42}`)
+	if err := st.FlushBuckets(t.Context(), Flush{
+		Source:   "accesslog",
+		Position: position,
+		Events: []Event{{
+			TS: now, Kind: EventGap, Severity: SeverityWarning, Subject: "accesslog",
+			Title: "a line was skipped", Data: []byte(`{"limit_bytes":1048576}`),
+		}},
+		At: now,
+	}); err != nil {
+		t.Fatalf("FlushBuckets() error = %v", err)
+	}
+	gotPosition, err := st.SourcePosition(t.Context(), "accesslog")
+	var stored struct {
+		Offset int `json:"offset"`
+	}
+	if err != nil || json.Unmarshal(gotPosition, &stored) != nil || stored.Offset != 42 {
+		t.Errorf("SourcePosition() = %q, %v; want offset 42", gotPosition, err)
+	}
+	events, err := st.Events(t.Context(), EventGap, now.Add(-time.Minute), now.Add(time.Minute))
+	if err != nil || len(events) != 1 || events[0].Title != "a line was skipped" {
+		t.Errorf("Events() = %+v, %v; want the gap event", events, err)
 	}
 }

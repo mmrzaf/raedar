@@ -88,6 +88,9 @@ type Aggregator struct {
 	// expired counts the lines skipped since the last flush because they are
 	// older than the minute retention.
 	expired int64
+	// events are recorded in the same transaction as the next flush, such as
+	// gaps for lines that were skipped.
+	events []store.Event
 	// written is closed and replaced after every successful flush; Add waits
 	// on it while the unwritten buckets are at their bound.
 	written chan struct{}
@@ -248,6 +251,20 @@ func (a *Aggregator) SetPosition(position []byte) {
 	a.positionNew = true
 }
 
+// RecordGap records the advanced reader position together with a gap event,
+// so the next flush writes both in one transaction.
+func (a *Aggregator) RecordGap(_ context.Context, position []byte, event store.Event) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if position != nil {
+		a.position = position
+		a.positionNew = true
+	}
+	a.events = append(a.events, event)
+	a.requestFlush()
+	return nil
+}
+
 // Flush writes the accumulated buckets and the source position in one
 // transaction and clears what it wrote. Buckets stay in memory for lines that
 // arrive slightly out of order. When the write fails, everything stays
@@ -296,10 +313,22 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 			Latency:  bucket.latency.Counts(),
 		})
 	}
+	if a.expired > 0 {
+		title := fmt.Sprintf("%d access log lines skipped: older than the minute retention", a.expired)
+		a.logger.Warn(title, slog.Duration("retention", a.retention))
+		flush.Events = append(flush.Events, store.Event{
+			TS:       now,
+			Kind:     store.EventGap,
+			Severity: store.SeverityWarning,
+			Subject:  a.source,
+			Title:    title,
+			Data:     fmt.Appendf(nil, `{"lines":%d}`, a.expired),
+		})
+	}
+	flush.Events = append(flush.Events, a.events...)
 	sortMinuteRows(flush.Minutes)
 	sortWindowRows(flush.Windows)
-	if len(flush.Minutes) == 0 && len(flush.Windows) == 0 && len(flush.Position) == 0 {
-		a.reportExpired(ctx)
+	if len(flush.Minutes) == 0 && len(flush.Windows) == 0 && len(flush.Position) == 0 && len(flush.Events) == 0 {
 		return nil
 	}
 	if err := a.store.FlushBuckets(ctx, flush); err != nil {
@@ -317,38 +346,17 @@ func (a *Aggregator) Flush(ctx context.Context) error {
 	}
 	a.positionNew = false
 	a.dirty = 0
+	a.expired = 0
+	a.events = nil
 	a.flushes++
 	close(a.written)
 	a.written = make(chan struct{})
-	a.reportExpired(ctx)
 	edge := a.newest
 	if edge.After(now) {
 		edge = now
 	}
 	a.prune(edge)
 	return nil
-}
-
-// reportExpired records the lines skipped for being older than the retention
-// as a gap. The caller holds a.mu.
-func (a *Aggregator) reportExpired(ctx context.Context) {
-	if a.expired == 0 {
-		return
-	}
-	title := fmt.Sprintf("%d access log lines skipped: older than the minute retention", a.expired)
-	a.logger.Warn(title, slog.Duration("retention", a.retention))
-	if _, err := a.store.AddEvent(ctx, store.Event{
-		TS:       a.clock.Now(),
-		Kind:     store.EventGap,
-		Severity: store.SeverityWarning,
-		Subject:  a.source,
-		Title:    title,
-		Data:     fmt.Appendf(nil, `{"lines":%d}`, a.expired),
-	}); err != nil {
-		a.logger.Warn("record gap event", slog.String("error", err.Error()))
-		return
-	}
-	a.expired = 0
 }
 
 // Run writes the buckets fifteen seconds after every minute boundary, and

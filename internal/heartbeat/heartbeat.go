@@ -78,7 +78,7 @@ func (s *Sender) beat(ctx context.Context) {
 	defer cancel()
 	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, s.url, nil)
 	if err != nil {
-		s.logger.Warn("build heartbeat request", slog.String("error", err.Error()))
+		s.logger.Warn("build heartbeat request", slog.String("error", SafeError(err).Error()))
 		return
 	}
 	if s.header != nil {

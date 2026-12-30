@@ -329,7 +329,7 @@ func contextLines(incident store.Incident) []string {
 		return lines
 	case "container.restarting":
 		return []string{exitText(details)}
-	case "host.disk":
+	case "host.disk", "host.inodes":
 		if growth, ok := number(details["growth_bytes_per_day"]); ok && growth > 0 {
 			return []string{fmt.Sprintf("grown %s in 24 hours", bytesText(growth))}
 		}

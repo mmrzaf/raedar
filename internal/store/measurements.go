@@ -61,6 +61,9 @@ type Flush struct {
 	Source string
 	// Position is the source's reader position as JSON; nil writes nothing.
 	Position []byte
+	// Events are recorded in the same transaction as the measurements and
+	// position, such as a gap after lines were skipped.
+	Events []Event
 	// At is when the flush ran.
 	At time.Time
 }
@@ -140,6 +143,13 @@ func (s *Store) FlushBuckets(ctx context.Context, flush Flush) error {
 			on conflict (source) do update
 			set position = excluded.position`,
 			flush.Source, flush.Position, flush.At)
+	}
+	for _, event := range flush.Events {
+		batch.Queue(`
+			insert into events (ts, kind, severity, app_id, slot_id, route_id, subject, title, data, parent_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			event.TS, event.Kind, event.Severity, event.AppID, event.SlotID, event.RouteID,
+			event.Subject, event.Title, event.Data, event.ParentID)
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return fmt.Errorf("write buckets: %w", err)

@@ -79,6 +79,12 @@ type positionedCounter interface {
 	AddAt(ctx context.Context, measurement aggregate.Measurement, position []byte) error
 }
 
+// gappedCounter records an advanced reader position together with a gap
+// event, so both are written by one flush.
+type gappedCounter interface {
+	RecordGap(ctx context.Context, position []byte, event store.Event) error
+}
+
 // Options configure the source.
 type Options struct {
 	// Path is the access log file; when empty the log is read from the
@@ -188,8 +194,10 @@ func (s *Source) runFile(ctx context.Context) error {
 			continue
 		case errors.Is(err, errLineTooLong):
 			at.Time = s.position.Time
-			s.setFilePosition(at)
-			s.recordOversizedLine(ctx)
+			if err := s.recordOversizedLine(ctx, marshalPosition(at)); err != nil {
+				return err
+			}
+			s.position = &at
 			continue
 		case err != nil:
 			return err
@@ -216,21 +224,27 @@ func (s *Source) setFilePosition(position filePosition) {
 	s.counter.SetPosition(marshalPosition(position))
 }
 
-// recordOversizedLine records that a line longer than the buffer was skipped.
-func (s *Source) recordOversizedLine(ctx context.Context) {
+// recordOversizedLine records that a line longer than the buffer was skipped,
+// together with the advanced position so the event cannot be lost.
+func (s *Source) recordOversizedLine(ctx context.Context, position []byte) error {
 	title := fmt.Sprintf("access log line skipped: longer than %d bytes", maxLineBytes)
 	s.logger.Warn(title)
-	payload := fmt.Appendf(nil, `{"limit_bytes":%d}`, maxLineBytes)
-	if _, err := s.state.AddEvent(ctx, store.Event{
+	event := store.Event{
 		TS:       s.clock.Now(),
 		Kind:     store.EventGap,
 		Severity: store.SeverityWarning,
 		Subject:  SourceName,
 		Title:    title,
-		Data:     payload,
-	}); err != nil {
-		s.logger.Warn("record line loss event", slog.String("error", err.Error()))
+		Data:     fmt.Appendf(nil, `{"limit_bytes":%d}`, maxLineBytes),
 	}
+	if counter, ok := s.counter.(gappedCounter); ok {
+		return counter.RecordGap(ctx, position, event)
+	}
+	if _, err := s.state.AddEvent(ctx, event); err != nil {
+		return err
+	}
+	s.counter.SetPosition(position)
+	return nil
 }
 
 // recordLoss records that lines after the saved position could not be read
@@ -412,8 +426,10 @@ func (s *Source) handleOversizedContainerLine(ctx context.Context, text string, 
 	if !read.IsZero() && !when.After(read) {
 		return nil
 	}
-	s.advanceContainer(when, marshalPosition(containerPosition{Time: when}))
-	s.recordOversizedLine(ctx)
+	if err := s.recordOversizedLine(ctx, marshalPosition(containerPosition{Time: when})); err != nil {
+		return err
+	}
+	s.lastTime = when
 	return nil
 }
 

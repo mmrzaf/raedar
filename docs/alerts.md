@@ -141,7 +141,7 @@ Incidents that open in the same evaluation are sent as one message per channel, 
 
 ## Daily digest
 
-Once a day at `RAEDAR_DIGEST_AT` (09:00 in `RAEDAR_TZ` by default), Raedar sends a summary of the previous 24 hours to `RAEDAR_DIGEST_CHANNELS`:
+Once a day at `RAEDAR_DIGEST_AT` (09:00 in `RAEDAR_TZ` by default), a few seconds after the hour once the last minute has been flushed, Raedar sends a summary of the previous 24 hours to `RAEDAR_DIGEST_CHANNELS`:
 
 - a headline: "All quiet", or the number of incidents and how many are still open
 - open incidents

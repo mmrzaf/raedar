@@ -111,17 +111,19 @@ func TestNextDaily(t *testing.T) {
 func TestFirstDigestCatchesUpTheSameDay(t *testing.T) {
 	location := time.FixedZone("test", 3*3600+1800)
 	at := func(day, hour int) time.Time { return time.Date(2026, 10, day, hour, 0, 0, 0, location) }
+	due := func(day, hour int) time.Time { return at(day, hour).Add(digestFlushDelay) }
 	nine := config.TimeOfDay{Hour: 9}
 	for name, tt := range map[string]struct {
 		now  time.Time
 		last *time.Time
 		want time.Time
 	}{
-		"missed today":     {at(18, 11), new(at(17, 9)), at(18, 11)},
-		"sent today":       {at(18, 11), new(at(18, 9)), at(19, 9)},
-		"not due yet":      {at(18, 7), new(at(17, 9)), at(18, 9)},
-		"yesterday missed": {at(18, 7), new(at(16, 9)), at(18, 9)},
-		"new install":      {at(18, 11), nil, at(19, 9)},
+		"missed today":      {at(18, 11), new(at(17, 9)), at(18, 11)},
+		"sent today":        {at(18, 11), new(at(18, 9)), due(19, 9)},
+		"not due yet":       {at(18, 7), new(at(17, 9)), due(18, 9)},
+		"waiting for flush": {at(18, 9).Add(5 * time.Second), new(at(17, 9)), due(18, 9)},
+		"yesterday missed":  {at(18, 7), new(at(16, 9)), due(18, 9)},
+		"new install":       {at(18, 11), nil, due(19, 9)},
 	} {
 		if got := firstDigest(tt.now, location, nine, tt.last); !got.Equal(tt.want) {
 			t.Errorf("%s: firstDigest() = %v, want %v", name, got, tt.want)
